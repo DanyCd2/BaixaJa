@@ -28,3 +28,6 @@ data object WhatsAppStatusRoute
 
 @Serializable
 data object BrowserRoute
+
+@Serializable
+data object AnalysesRoute

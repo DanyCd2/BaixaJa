@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.HourglassTop
+import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,14 +45,15 @@ fun BackgroundAnalysesTray(
     analyses: List<AnalysisTask>,
     onOpenTask: (AnalysisTask) -> Unit,
     onDismissTask: (String) -> Unit,
-    onClearFinished: () -> Unit,
+    onOpenAllAnalyses: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (analyses.isEmpty()) return
 
     val activeCount = analyses.count { it.isActive }
     val readyCount = analyses.count { it.status is AnalysisStatus.Ready }
-    val hasFinished = analyses.any { it.isFinished }
+    val stoppedCount = analyses.count { it.isStoppedOrError }
+    val previewItems = analyses.take(3)
 
     Surface(
         modifier = modifier
@@ -86,6 +88,9 @@ fun BackgroundAnalysesTray(
                         if (readyCount > 0) {
                             add(stringResource(R.string.analysis_tray_summary_ready, readyCount))
                         }
+                        if (stoppedCount > 0) {
+                            add(stringResource(R.string.analysis_tray_summary_stopped, stoppedCount))
+                        }
                     }.joinToString(" • ")
                     if (summary.isNotBlank()) {
                         Text(
@@ -95,17 +100,17 @@ fun BackgroundAnalysesTray(
                         )
                     }
                 }
-                if (hasFinished) {
-                    TextButton(
-                        onClick = onClearFinished,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(stringResource(R.string.analysis_tray_clear_done))
-                    }
+                TextButton(
+                    onClick = onOpenAllAnalyses,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("analysis_tray_view_all_button"),
+                ) {
+                    Text(stringResource(R.string.analysis_tray_view_all, analyses.size))
                 }
             }
 
-            analyses.forEach { task ->
+            previewItems.forEach { task ->
                 AnalysisTaskRow(
                     task = task,
                     onClick = { onOpenTask(task) },
@@ -122,15 +127,17 @@ private fun AnalysisTaskRow(
     onClick: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val thumbUrl = (task.status as? AnalysisStatus.Ready)?.metadata?.thumbnailUrl.orEmpty()
+    val thumbUrl = task.displayThumb
     val statusText = when (val s = task.status) {
         is AnalysisStatus.Queued -> stringResource(R.string.analysis_status_queued)
         is AnalysisStatus.Analyzing -> stringResource(R.string.analysis_status_analyzing)
         is AnalysisStatus.Ready -> stringResource(R.string.analysis_status_ready)
+        is AnalysisStatus.Paused -> s.reason
         is AnalysisStatus.Error -> s.message
     }
     val statusColor = when (task.status) {
         is AnalysisStatus.Ready -> MaterialTheme.colorScheme.secondary
+        is AnalysisStatus.Paused -> MaterialTheme.colorScheme.tertiary
         is AnalysisStatus.Error -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.primary
     }
@@ -182,6 +189,12 @@ private fun AnalysisTaskRow(
                             imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        is AnalysisStatus.Paused -> Icon(
+                            imageVector = Icons.Rounded.PauseCircleOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.size(18.dp),
                         )
                         is AnalysisStatus.Error -> Icon(

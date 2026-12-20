@@ -167,17 +167,30 @@
     <string name="floating_collector_fix_scheme">Corrigir</string>
 
     <!-- Background Analyses -->
-    <string name="analysis_tray_title">Análises em segundo plano</string>
+    <string name="analysis_tray_title">Análises salvas</string>
     <string name="analysis_tray_summary_active">%1$d a analisar</string>
     <string name="analysis_tray_summary_ready">%1$d pronta(s)</string>
-    <string name="analysis_tray_clear_done">Limpar concluídas</string>
+    <string name="analysis_tray_summary_stopped">%1$d parada(s)</string>
+    <string name="analysis_tray_view_all">Ver todas (%1$d)</string>
     <string name="analysis_status_queued">Na fila de análise…</string>
     <string name="analysis_status_analyzing">A analisar vídeo…</string>
     <string name="analysis_status_ready">Pronto — toque para baixar</string>
+    <string name="analysis_status_ready_short">Pronta</string>
     <string name="analysis_btn_minimize">Minimizar</string>
     <string name="analysis_btn_minimize_hint">Minimizar e analisar outro</string>
-    <string name="analysis_btn_cancel">Cancelar análise</string>
+    <string name="analysis_btn_cancel">Parar e manter na lista</string>
     <string name="btn_analyze_all_parallel">Analisar todos (%1$d)</string>
+    <string name="analyses_screen_title">Análises</string>
+    <string name="analyses_screen_subtitle">%1$d no total • %2$d pronta(s)</string>
+    <string name="analyses_filter_all">Todas (%1$d)</string>
+    <string name="analyses_filter_active">Ativas (%1$d)</string>
+    <string name="analyses_filter_ready">Prontas (%1$d)</string>
+    <string name="analyses_filter_stopped">Paradas (%1$d)</string>
+    <string name="analyses_resume_all">Retomar paradas (%1$d)</string>
+    <string name="analyses_clear_errors">Limpar erros</string>
+    <string name="analyses_add_link">Analisar link</string>
+    <string name="analyses_empty_title">Nenhum vídeo analisado</string>
+    <string name="analyses_empty_body">Todos os vídeos que você analisar ficam guardados aqui — mesmo se o app fechar ou a análise parar — até você iniciar o download.</string>
 
     <!-- Download Destination -->
     <string name="dest_section_title">Destino dos downloads</string>

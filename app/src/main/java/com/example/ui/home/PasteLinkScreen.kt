@@ -37,11 +37,14 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -104,7 +107,7 @@ fun PasteLinkScreen(
     onAnalyzeAllParallel: () -> Unit = {},
     onOpenAnalysisTask: (AnalysisTask) -> Unit = { onAnalyzeSingleUrl(it.url) },
     onDismissAnalysisTask: (String) -> Unit = {},
-    onClearFinishedAnalyses: () -> Unit = {},
+    onOpenAllAnalyses: () -> Unit = {},
 ) {
     val haptic = LocalHapticFeedback.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -146,6 +149,8 @@ fun PasteLinkScreen(
                 HeaderRow(
                     engineState = uiState.engineState,
                     isDark = isDark,
+                    analysesCount = backgroundAnalyses.size,
+                    onOpenAllAnalyses = onOpenAllAnalyses,
                     onToggleTheme = { onToggleQuickTheme(isDark) },
                 )
             }
@@ -235,7 +240,7 @@ fun PasteLinkScreen(
                         analyses = backgroundAnalyses,
                         onOpenTask = onOpenAnalysisTask,
                         onDismissTask = onDismissAnalysisTask,
-                        onClearFinished = onClearFinishedAnalyses,
+                        onOpenAllAnalyses = onOpenAllAnalyses,
                     )
                 }
             }
@@ -319,6 +324,8 @@ fun PasteLinkScreen(
 private fun HeaderRow(
     engineState: EngineState,
     isDark: Boolean,
+    analysesCount: Int,
+    onOpenAllAnalyses: () -> Unit,
     onToggleTheme: () -> Unit,
 ) {
     Row(
@@ -361,15 +368,39 @@ private fun HeaderRow(
             }
         }
 
-        IconButton(
-            onClick = onToggleTheme,
-            modifier = Modifier.testTag("theme_toggle_button"),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(
-                imageVector = if (isDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                contentDescription = stringResource(R.string.theme_toggle_desc),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            IconButton(
+                onClick = onOpenAllAnalyses,
+                modifier = Modifier.testTag("analyses_shortcut_button"),
+            ) {
+                BadgedBox(
+                    badge = {
+                        if (analysesCount > 0) {
+                            Badge { Text(if (analysesCount > 99) "99+" else "$analysesCount") }
+                        }
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.VideoLibrary,
+                        contentDescription = stringResource(R.string.analyses_screen_title),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onToggleTheme,
+                modifier = Modifier.testTag("theme_toggle_button"),
+            ) {
+                Icon(
+                    imageVector = if (isDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                    contentDescription = stringResource(R.string.theme_toggle_desc),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

@@ -185,11 +185,7 @@ class PasteLinkViewModel @Inject constructor(
     }
 
     fun onDismissBackgroundAnalysis(id: String) {
-        analysisManager.dismissAnalysis(id)
-    }
-
-    fun onClearFinishedAnalyses() {
-        analysisManager.clearFinished()
+        analysisManager.removeAnalysis(id)
     }
 
     fun onToggleQuickTheme(currentlyDark: Boolean) {

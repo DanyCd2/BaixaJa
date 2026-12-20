@@ -1,24 +1,31 @@
 package com.example.service
 
+import android.app.ActivityManager
+import android.content.Context
 import com.example.data.engine.YoutubeDlEngine
+import com.example.data.local.dao.AnalyzedVideoDao
+import com.example.data.local.entity.AnalyzedVideoEntity
 import com.example.domain.model.VideoMetadata
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,6 +33,7 @@ sealed interface AnalysisStatus {
     data object Queued : AnalysisStatus
     data object Analyzing : AnalysisStatus
     data class Ready(val metadata: VideoMetadata) : AnalysisStatus
+    data class Paused(val reason: String) : AnalysisStatus
     data class Error(val message: String) : AnalysisStatus
 }
 
@@ -33,53 +41,100 @@ data class AnalysisTask(
     val id: String,
     val url: String,
     val status: AnalysisStatus = AnalysisStatus.Queued,
+    val titleHint: String = "",
+    val authorHint: String = "",
+    val sourceSiteHint: String = "",
+    val thumbnailHint: String = "",
+    val durationSecondsHint: Long = 0L,
+    val formatCountHint: Int = 0,
     val startedAtMs: Long = System.currentTimeMillis(),
     val finishedAtMs: Long? = null,
 ) {
     val isActive: Boolean
         get() = status is AnalysisStatus.Queued || status is AnalysisStatus.Analyzing
 
+    val isStoppedOrError: Boolean
+        get() = status is AnalysisStatus.Paused || status is AnalysisStatus.Error
+
     val isFinished: Boolean
-        get() = status is AnalysisStatus.Ready || status is AnalysisStatus.Error
+        get() = status is AnalysisStatus.Ready || status is AnalysisStatus.Error || status is AnalysisStatus.Paused
 
     val displayTitle: String
         get() = when (val s = status) {
-            is AnalysisStatus.Ready -> s.metadata.title.ifBlank { url }
-            else -> url.removePrefix("https://").removePrefix("http://").removePrefix("www.")
+            is AnalysisStatus.Ready -> s.metadata.title.ifBlank { titleHint.ifBlank { shortUrl(url) } }
+            else -> titleHint.ifBlank { shortUrl(url) }
         }
+
+    val displayThumb: String
+        get() = when (val s = status) {
+            is AnalysisStatus.Ready -> s.metadata.thumbnailUrl.ifBlank { thumbnailHint }
+            else -> thumbnailHint
+        }
+
+    private fun shortUrl(raw: String): String =
+        raw.removePrefix("https://").removePrefix("http://").removePrefix("www.")
 }
 
 @Singleton
 class MetadataAnalysisManager @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val analyzedVideoDao: AnalyzedVideoDao,
     private val youtubeDlEngine: YoutubeDlEngine,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    // Allows many queued analyses simultaneously while keeping memory safe on budget devices (e.g. Redmi A5).
-    private val concurrencySemaphore = Semaphore(permits = MAX_PARALLEL_ANALYSES)
-    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
-    private val _analyses = MutableStateFlow<List<AnalysisTask>>(emptyList())
-    val analyses: StateFlow<List<AnalysisTask>> = _analyses.asStateFlow()
+    // Automatically tune concurrency for low-RAM devices (e.g. Redmi A5) to avoid OS process kills.
+    private val maxParallelAnalyses: Int = computeSafeParallelLimit(context)
+    private val concurrencySemaphore = Semaphore(permits = maxParallelAnalyses)
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val recoveredOnce = AtomicBoolean(false)
+
+    val analyses: StateFlow<List<AnalysisTask>> = analyzedVideoDao.observeAll()
+        .map { entities -> entities.map { it.toTask() } }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList(),
+        )
+
+    fun recoverInterruptedOnLaunch() {
+        if (!recoveredOnce.compareAndSet(false, true)) return
+        scope.launch {
+            analyzedVideoDao.markInterruptedAsPaused(
+                message = INTERRUPTED_MESSAGE,
+            )
+        }
+    }
 
     fun startAnalysis(url: String, forceReload: Boolean = false): String {
         val cleanUrl = url.trim()
         require(cleanUrl.isNotBlank()) { "URL vazia" }
 
         if (!forceReload) {
-            val existing = _analyses.value.firstOrNull {
+            val existing = analyses.value.firstOrNull {
                 it.url == cleanUrl && (it.isActive || it.status is AnalysisStatus.Ready)
             }
             if (existing != null) return existing.id
         }
 
         val id = UUID.randomUUID().toString()
-        val task = AnalysisTask(
-            id = id,
-            url = cleanUrl,
-            status = AnalysisStatus.Queued,
-        )
-        _analyses.update { listOf(task) + it.filterNot { item -> item.id == id } }
-        launchTask(id, cleanUrl)
+        val now = System.currentTimeMillis()
+        scope.launch {
+            analyzedVideoDao.upsert(
+                AnalyzedVideoEntity(
+                    id = id,
+                    url = cleanUrl,
+                    status = STATUS_QUEUED,
+                    createdAtMs = now,
+                    updatedAtMs = now,
+                ),
+            )
+            launchTask(id, cleanUrl)
+        }
         return id
     }
 
@@ -92,39 +147,62 @@ class MetadataAnalysisManager @Inject constructor(
     }
 
     fun retryAnalysis(id: String) {
-        val existing = _analyses.value.firstOrNull { it.id == id } ?: return
+        scope.launch {
+            val existing = analyzedVideoDao.getById(id) ?: return@launch
+            cancelJobOnly(id)
+            analyzedVideoDao.updateStatus(
+                id = id,
+                status = STATUS_QUEUED,
+                errorMessage = null,
+            )
+            launchTask(id, existing.url)
+        }
+    }
+
+    fun resumeAllStopped() {
+        scope.launch {
+            val stopped = analyzedVideoDao.getStoppedOrFailed()
+            stopped.forEach { entity ->
+                if (!activeJobs.containsKey(entity.id)) {
+                    analyzedVideoDao.updateStatus(
+                        id = entity.id,
+                        status = STATUS_QUEUED,
+                        errorMessage = null,
+                    )
+                    launchTask(entity.id, entity.url)
+                }
+            }
+        }
+    }
+
+    fun pauseAnalysis(id: String) {
         cancelJobOnly(id)
-        updateTask(id) {
-            it.copy(
-                status = AnalysisStatus.Queued,
-                startedAtMs = System.currentTimeMillis(),
-                finishedAtMs = null,
+        scope.launch {
+            analyzedVideoDao.updateStatus(
+                id = id,
+                status = STATUS_PAUSED,
+                errorMessage = PAUSED_BY_USER_MESSAGE,
             )
         }
-        launchTask(id, existing.url)
     }
 
-    fun cancelAnalysis(id: String) {
+    fun removeAnalysis(id: String) {
         cancelJobOnly(id)
-        _analyses.update { list -> list.filterNot { it.id == id } }
-    }
-
-    fun dismissAnalysis(id: String) {
-        val existing = _analyses.value.firstOrNull { it.id == id }
-        if (existing?.isActive == true) {
-            cancelJobOnly(id)
+        scope.launch {
+            analyzedVideoDao.deleteById(id)
         }
-        _analyses.update { list -> list.filterNot { it.id == id } }
     }
 
-    fun clearFinished() {
-        _analyses.update { list -> list.filter { it.isActive } }
+    fun clearErrors() {
+        scope.launch {
+            analyzedVideoDao.clearErrors()
+        }
     }
 
-    fun getTask(id: String): AnalysisTask? = _analyses.value.firstOrNull { it.id == id }
+    fun getTask(id: String): AnalysisTask? = analyses.value.firstOrNull { it.id == id }
 
-    fun observeTask(id: String): Flow<AnalysisTask?> = _analyses
-        .map { list -> list.firstOrNull { it.id == id } }
+    fun observeTask(id: String): Flow<AnalysisTask?> = analyzedVideoDao.observeById(id)
+        .map { it?.toTask() }
         .distinctUntilChanged()
 
     private fun launchTask(id: String, url: String) {
@@ -132,24 +210,30 @@ class MetadataAnalysisManager @Inject constructor(
         val job = scope.launch {
             try {
                 concurrencySemaphore.withPermit {
-                    updateTask(id) { it.copy(status = AnalysisStatus.Analyzing) }
+                    analyzedVideoDao.updateStatus(id = id, status = STATUS_ANALYZING, errorMessage = null)
                     val result = youtubeDlEngine.fetchMetadata(url = url, processId = processId)
                     result.fold(
                         onSuccess = { metadata ->
-                            updateTask(id) {
-                                it.copy(
-                                    status = AnalysisStatus.Ready(metadata),
-                                    finishedAtMs = System.currentTimeMillis(),
-                                )
-                            }
+                            val encoded = runCatching { json.encodeToString(metadata) }.getOrNull()
+                            analyzedVideoDao.markReady(
+                                id = id,
+                                title = metadata.title,
+                                author = metadata.author,
+                                sourceSite = metadata.sourceSite,
+                                thumbnailUrl = metadata.thumbnailUrl,
+                                durationSeconds = metadata.durationSeconds,
+                                formatCount = metadata.formatOptions.count { !it.isSpecialPreset },
+                                metadataJson = encoded.orEmpty(),
+                            )
                         },
                         onFailure = { err ->
-                            updateTask(id) {
-                                it.copy(
-                                    status = AnalysisStatus.Error(
-                                        err.localizedMessage ?: "Falha ao analisar este vídeo.",
-                                    ),
-                                    finishedAtMs = System.currentTimeMillis(),
+                            // Do not overwrite user-initiated pause
+                            val latest = analyzedVideoDao.getById(id)
+                            if (latest != null && latest.status != STATUS_PAUSED) {
+                                analyzedVideoDao.updateStatus(
+                                    id = id,
+                                    status = STATUS_ERROR,
+                                    errorMessage = err.localizedMessage ?: "Falha ao analisar este vídeo.",
                                 )
                             }
                         },
@@ -169,15 +253,66 @@ class MetadataAnalysisManager @Inject constructor(
         youtubeDlEngine.destroyProcess(processIdFor(id))
     }
 
-    private fun updateTask(id: String, transform: (AnalysisTask) -> AnalysisTask) {
-        _analyses.update { list ->
-            list.map { item -> if (item.id == id) transform(item) else item }
+    private fun AnalyzedVideoEntity.toTask(): AnalysisTask {
+        val parsedStatus: AnalysisStatus = when (status) {
+            STATUS_QUEUED -> AnalysisStatus.Queued
+            STATUS_ANALYZING -> AnalysisStatus.Analyzing
+            STATUS_READY -> {
+                val decoded = metadataJson?.takeIf { it.isNotBlank() }?.let { raw ->
+                    runCatching { json.decodeFromString<VideoMetadata>(raw) }.getOrNull()
+                }
+                if (decoded != null) {
+                    AnalysisStatus.Ready(decoded)
+                } else {
+                    AnalysisStatus.Paused("Dados salvos incompletos — toque em Retomar")
+                }
+            }
+            STATUS_PAUSED -> AnalysisStatus.Paused(
+                errorMessage?.takeIf { it.isNotBlank() } ?: INTERRUPTED_MESSAGE,
+            )
+            else -> AnalysisStatus.Error(
+                errorMessage?.takeIf { it.isNotBlank() } ?: "Falha ao analisar este vídeo.",
+            )
         }
+        return AnalysisTask(
+            id = id,
+            url = url,
+            status = parsedStatus,
+            titleHint = title,
+            authorHint = author,
+            sourceSiteHint = sourceSite,
+            thumbnailHint = thumbnailUrl,
+            durationSecondsHint = durationSeconds,
+            formatCountHint = formatCount,
+            startedAtMs = createdAtMs,
+            finishedAtMs = if (parsedStatus is AnalysisStatus.Ready || parsedStatus is AnalysisStatus.Error) {
+                updatedAtMs
+            } else {
+                null
+            },
+        )
     }
 
     private fun processIdFor(id: String): String = "meta_$id"
 
     companion object {
-        const val MAX_PARALLEL_ANALYSES = 6
+        const val STATUS_QUEUED = "QUEUED"
+        const val STATUS_ANALYZING = "ANALYZING"
+        const val STATUS_READY = "READY"
+        const val STATUS_PAUSED = "PAUSED"
+        const val STATUS_ERROR = "ERROR"
+
+        const val INTERRUPTED_MESSAGE = "Análise interrompida ao sair — toque em Retomar"
+        const val PAUSED_BY_USER_MESSAGE = "Análise pausada — toque em Retomar"
+
+        fun computeSafeParallelLimit(context: Context): Int {
+            return runCatching {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                val memInfo = ActivityManager.MemoryInfo()
+                am?.getMemoryInfo(memInfo)
+                val totalGb = memInfo.totalMem / (1024.0 * 1024.0 * 1024.0)
+                if (am?.isLowRamDevice == true || (totalGb > 0.0 && totalGb <= 4.5)) 2 else 4
+            }.getOrDefault(2)
+        }
     }
 }

@@ -97,8 +97,7 @@ class MetadataViewModel @Inject constructor(
     fun cancelActiveAnalysis() {
         val id = boundAnalysisId ?: return
         observeJob?.cancel()
-        analysisManager.cancelAnalysis(id)
-        boundAnalysisId = null
+        analysisManager.pauseAnalysis(id)
     }
 
     private fun observeAnalysis(id: String) {
@@ -135,6 +134,14 @@ class MetadataViewModel @Inject constructor(
                             current.copy(
                                 isQueuedForAnalysis = false,
                                 loadState = MetadataLoadState.Success(meta),
+                            )
+                        }
+                    }
+                    is AnalysisStatus.Paused -> {
+                        _uiState.update {
+                            it.copy(
+                                isQueuedForAnalysis = false,
+                                loadState = MetadataLoadState.Error(status.reason),
                             )
                         }
                     }
@@ -253,6 +260,7 @@ class MetadataViewModel @Inject constructor(
         viewModelScope.launch {
             if (meta.isPlaylist) {
                 val selected = meta.playlistEntries.filter { it.isSelected }
+                if (selected.isEmpty()) return@launch
                 selected.forEach { entry ->
                     queueManager.enqueueDownload(
                         url = entry.url,
@@ -272,7 +280,7 @@ class MetadataViewModel @Inject constructor(
                         customFolderLabelOverride = state.customFolderLabel,
                     )
                 }
-                boundAnalysisId?.let { analysisManager.dismissAnalysis(it) }
+                removeCurrentAnalysis()
                 _uiState.update {
                     it.copy(
                         queuedMessage = "${selected.size} vídeo(s) adicionado(s) à fila",
@@ -297,7 +305,7 @@ class MetadataViewModel @Inject constructor(
                     customTreeUriOverride = state.customTreeUri,
                     customFolderLabelOverride = state.customFolderLabel,
                 )
-                boundAnalysisId?.let { analysisManager.dismissAnalysis(it) }
+                removeCurrentAnalysis()
                 _uiState.update {
                     it.copy(
                         queuedMessage = if (waitForWifi) {
@@ -310,6 +318,13 @@ class MetadataViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private fun removeCurrentAnalysis() {
+        val id = boundAnalysisId ?: _uiState.value.analysisId ?: return
+        observeJob?.cancel()
+        boundAnalysisId = null
+        analysisManager.removeAnalysis(id)
     }
 
     fun onNavigatedToQueue() {

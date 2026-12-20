@@ -335,4 +335,141 @@ class BaixaJaRobolectricTest {
             db.close()
         }
     }
+
+    @Test
+    fun `room v4 persists analyzed videos and marks interrupted as paused`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.analyzedVideoDao()
+            val metadata = com.example.domain.model.VideoMetadata(
+                url = userYouTubeLink,
+                title = "Video Salvo na Analise",
+                author = "Canal Teste",
+                sourceSite = "YouTube",
+                description = "",
+                thumbnailUrl = "",
+                durationSeconds = 95L,
+                uploadDate = "",
+                viewCount = null,
+                likeCount = null,
+                isDrmProtected = false,
+                formatOptions = emptyList(),
+            )
+            val json = Json.encodeToString(metadata)
+
+            dao.upsert(
+                com.example.data.local.entity.AnalyzedVideoEntity(
+                    id = "a1",
+                    url = userYouTubeLink,
+                    status = "READY",
+                    title = metadata.title,
+                    author = metadata.author,
+                    sourceSite = metadata.sourceSite,
+                    metadataJson = json,
+                ),
+            )
+            dao.upsert(
+                com.example.data.local.entity.AnalyzedVideoEntity(
+                    id = "a2",
+                    url = "https://www.instagram.com/reel/p2/",
+                    status = "ANALYZING",
+                ),
+            )
+            dao.upsert(
+                com.example.data.local.entity.AnalyzedVideoEntity(
+                    id = "a3",
+                    url = "https://www.tiktok.com/@u/video/123",
+                    status = "QUEUED",
+                ),
+            )
+
+            val interrupted = dao.markInterruptedAsPaused(
+                message = "Análise interrompida ao sair — toque em Retomar",
+                updatedAtMs = 1_000L,
+            )
+            assertEquals(2, interrupted)
+
+            val all = dao.observeAll().first()
+            assertEquals(3, all.size)
+            assertEquals("READY", dao.getById("a1")?.status)
+            assertEquals("Video Salvo na Analise", Json.decodeFromString<com.example.domain.model.VideoMetadata>(dao.getById("a1")!!.metadataJson!!).title)
+            assertEquals("PAUSED", dao.getById("a2")?.status)
+            assertEquals("PAUSED", dao.getById("a3")?.status)
+
+            dao.deleteById("a3")
+            assertEquals(2, dao.observeAll().first().size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `analyses screen displays all statuses and filters correctly`() {
+        var resumedAll = false
+        var openedId = ""
+        val readyMeta = com.example.domain.model.VideoMetadata(
+            url = userYouTubeLink,
+            title = "Pronto Para Baixar",
+            author = "Canal",
+            sourceSite = "YouTube",
+            description = "",
+            thumbnailUrl = "",
+            durationSeconds = 42L,
+            uploadDate = "",
+            viewCount = null,
+            likeCount = null,
+            isDrmProtected = false,
+            formatOptions = emptyList(),
+        )
+        val tasks = listOf(
+            com.example.service.AnalysisTask(
+                id = "r1",
+                url = userYouTubeLink,
+                status = com.example.service.AnalysisStatus.Ready(readyMeta),
+            ),
+            com.example.service.AnalysisTask(
+                id = "p1",
+                url = "https://www.instagram.com/reel/paused/",
+                status = com.example.service.AnalysisStatus.Paused("Análise interrompida ao sair — toque em Retomar"),
+            ),
+            com.example.service.AnalysisTask(
+                id = "q1",
+                url = "https://www.tiktok.com/@a/video/1",
+                status = com.example.service.AnalysisStatus.Analyzing,
+            ),
+        )
+
+        composeTestRule.setContent {
+            BaixaJaTheme(themeMode = ThemeMode.LIGHT) {
+                com.example.ui.analyses.AnalysesScreen(
+                    analyses = tasks,
+                    onBack = {},
+                    onOpenTask = { openedId = it.id },
+                    onAnalyzeUrl = {},
+                    onPauseTask = {},
+                    onRetryTask = {},
+                    onResumeAllStopped = { resumedAll = true },
+                    onRemoveTask = {},
+                    onClearErrors = {},
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Pronto Para Baixar").assertExists()
+        composeTestRule.onNodeWithTag("analyses_resume_all_button").performClick()
+        assertEquals(true, resumedAll)
+
+        composeTestRule.onNodeWithTag("filter_ready").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Pronto Para Baixar").assertExists()
+        composeTestRule.onNodeWithTag("unified_analysis_card_r1").performClick()
+        assertEquals("r1", openedId)
+
+        composeTestRule.onNodeWithTag("filter_stopped").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("unified_analysis_card_p1").assertExists()
+    }
 }

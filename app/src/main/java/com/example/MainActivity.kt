@@ -52,6 +52,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.service.DownloadQueueManager
+import com.example.service.MetadataAnalysisManager
+import com.example.ui.analyses.AnalysesScreen
+import com.example.ui.analyses.AnalysesViewModel
 import com.example.ui.browser.InAppBrowserScreen
 import com.example.ui.history.HistoryScreen
 import com.example.ui.history.HistoryViewModel
@@ -59,6 +62,7 @@ import com.example.ui.home.PasteLinkScreen
 import com.example.ui.home.PasteLinkViewModel
 import com.example.ui.metadata.MetadataScreen
 import com.example.ui.metadata.MetadataViewModel
+import com.example.ui.navigation.AnalysesRoute
 import com.example.ui.navigation.BrowserRoute
 import com.example.ui.navigation.HistoryRoute
 import com.example.ui.navigation.HomeRoute
@@ -89,10 +93,14 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var queueManager: DownloadQueueManager
 
+    @Inject
+    lateinit var analysisManager: MetadataAnalysisManager
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         queueManager.restorePendingDownloadsOnLaunch()
+        analysisManager.recoverInterruptedOnLaunch()
         handleIncomingShareIntent(intent)
 
         val openSavedOnStart = intent?.getBooleanExtra(QuickSaveActivity.EXTRA_OPEN_SAVED_TAB, false) == true
@@ -143,7 +151,8 @@ class MainActivity : ComponentActivity() {
                 val showBottomBar = dest?.hasRoute<MetadataRoute>() != true &&
                     dest?.hasRoute<PlayerRoute>() != true &&
                     dest?.hasRoute<WhatsAppStatusRoute>() != true &&
-                    dest?.hasRoute<BrowserRoute>() != true
+                    dest?.hasRoute<BrowserRoute>() != true &&
+                    dest?.hasRoute<AnalysesRoute>() != true
 
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
@@ -246,7 +255,7 @@ class MainActivity : ComponentActivity() {
                                 onAnalyzeAllParallel = pasteLinkViewModel::onAnalyzeAllDetected,
                                 onOpenAnalysisTask = { task -> navController.navigate(MetadataRoute(task.url)) },
                                 onDismissAnalysisTask = pasteLinkViewModel::onDismissBackgroundAnalysis,
-                                onClearFinishedAnalyses = pasteLinkViewModel::onClearFinishedAnalyses,
+                                onOpenAllAnalyses = { navController.navigate(AnalysesRoute) },
                             )
                         }
 
@@ -399,6 +408,23 @@ class MainActivity : ComponentActivity() {
                                 cookieStoreHelper = vm.cookieStoreHelper,
                                 onAnalyzeUrl = { url -> navController.navigate(MetadataRoute(url)) },
                                 onBack = { navController.popBackStack() },
+                            )
+                        }
+
+                        composable<AnalysesRoute> {
+                            val vm: AnalysesViewModel = hiltViewModel()
+                            val analyses by vm.analyses.collectAsStateWithLifecycle()
+
+                            AnalysesScreen(
+                                analyses = analyses,
+                                onBack = { navController.popBackStack() },
+                                onOpenTask = { task -> navController.navigate(MetadataRoute(task.url)) },
+                                onAnalyzeUrl = vm::analyzeUrl,
+                                onPauseTask = vm::pause,
+                                onRetryTask = vm::retry,
+                                onResumeAllStopped = vm::resumeAllStopped,
+                                onRemoveTask = vm::remove,
+                                onClearErrors = vm::clearErrors,
                             )
                         }
                     }

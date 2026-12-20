@@ -1,11 +1,15 @@
 package com.example.domain.model
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 enum class ConsumptionTag(val label: String) {
     DATA_SAVER("Economiza dados"),
     BALANCED("Equilibrado"),
     HIGH_QUALITY("Alta qualidade"),
 }
 
+@Serializable
 data class VideoFormatOption(
     val id: String,
     val formatSelector: String,
@@ -22,6 +26,7 @@ data class VideoFormatOption(
     val subtitleNote: String = "",
 )
 
+@Serializable
 data class PlaylistEntry(
     val id: String,
     val title: String,
@@ -32,6 +37,7 @@ data class PlaylistEntry(
     val isSelected: Boolean = true,
 )
 
+@Serializable
 data class VideoMetadata(
     val url: String,
     val title: String,
