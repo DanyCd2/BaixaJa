@@ -1,0 +1,443 @@
+package com.example.ui.settings
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.PermMedia
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.engine.EngineState
+import com.example.data.preferences.UserPreferences
+import com.example.domain.model.DataUsageSummary
+import com.example.domain.model.DefaultQualityMode
+import com.example.domain.model.ThemeMode
+import com.example.domain.util.Formatters
+import kotlin.math.roundToInt
+
+@Composable
+fun SettingsScreen(
+    preferences: UserPreferences,
+    dataUsage: DataUsageSummary,
+    engineState: EngineState,
+    isUpdatingEngine: Boolean,
+    feedback: SettingsFeedback,
+    onOpenWhatsAppStatus: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onSetWifiOnly: (Boolean) -> Unit,
+    onSetRememberQuality: (Boolean) -> Unit,
+    onSetDefaultQuality: (DefaultQualityMode) -> Unit,
+    onSetMaxConcurrentDownloads: (Int) -> Unit,
+    onSetConcurrentFragments: (Int) -> Unit,
+    onUpdateEngineClicked: () -> Unit,
+    onRefreshStorage: () -> Unit,
+    onMessageShown: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) { onRefreshStorage() }
+
+    LaunchedEffect(feedback.message) {
+        val msg = feedback.message ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        onMessageShown()
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 640.dp)
+                .align(Alignment.TopCenter)
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.settings_title),
+                    style = MaterialTheme.typography.displaySmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    com.example.ui.components.FloatingCollectorCard()
+                    ShortcutActionCard(
+                        icon = Icons.Outlined.PermMedia,
+                        title = stringResource(R.string.extras_whatsapp_title),
+                        subtitle = stringResource(R.string.extras_whatsapp_desc),
+                        onClick = onOpenWhatsAppStatus,
+                        testTag = "open_whatsapp_status_card",
+                    )
+                    ShortcutActionCard(
+                        icon = Icons.Outlined.Language,
+                        title = stringResource(R.string.extras_browser_title),
+                        subtitle = stringResource(R.string.extras_browser_desc),
+                        onClick = onOpenBrowser,
+                        testTag = "open_browser_card",
+                    )
+                }
+            }
+
+            item {
+                SettingsSectionCard(title = stringResource(R.string.data_usage_title)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        UsageStat(
+                            label = stringResource(R.string.data_usage_today),
+                            value = Formatters.formatBytesShort(dataUsage.todayBytes),
+                        )
+                        UsageStat(
+                            label = stringResource(R.string.data_usage_week),
+                            value = Formatters.formatBytesShort(dataUsage.weekBytes),
+                        )
+                        UsageStat(
+                            label = stringResource(R.string.data_usage_month),
+                            value = Formatters.formatBytesShort(dataUsage.monthBytes),
+                        )
+                    }
+                }
+            }
+
+            item {
+                SettingsSectionCard(title = stringResource(R.string.settings_appearance_section)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val options = listOf(
+                            ThemeMode.SYSTEM to R.string.settings_theme_system,
+                            ThemeMode.LIGHT to R.string.settings_theme_light,
+                            ThemeMode.DARK to R.string.settings_theme_dark,
+                        )
+                        options.forEach { (mode, labelRes) ->
+                            FilterChip(
+                                selected = preferences.themeMode == mode,
+                                onClick = { onSetThemeMode(mode) },
+                                label = { Text(stringResource(labelRes)) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("theme_chip_${mode.name.lowercase()}"),
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                SettingsSectionCard(title = stringResource(R.string.settings_downloads_section)) {
+                    ToggleRow(
+                        icon = Icons.Outlined.Wifi,
+                        title = stringResource(R.string.settings_wifi_only),
+                        subtitle = stringResource(R.string.settings_wifi_only_desc),
+                        checked = preferences.wifiOnly,
+                        onCheckedChange = onSetWifiOnly,
+                        testTag = "wifi_only_switch",
+                    )
+
+                    ToggleRow(
+                        icon = Icons.Outlined.BookmarkBorder,
+                        title = stringResource(R.string.settings_remember_quality),
+                        subtitle = stringResource(R.string.settings_remember_quality_desc),
+                        checked = preferences.rememberQualityChoice,
+                        onCheckedChange = onSetRememberQuality,
+                        testTag = "remember_quality_switch",
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.settings_default_quality),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val modes = listOf(
+                                DefaultQualityMode.ALWAYS_ASK to R.string.quality_always_ask,
+                                DefaultQualityMode.BEST to R.string.quality_best,
+                                DefaultQualityMode.SMALLEST to R.string.quality_smallest,
+                            )
+                            modes.forEach { (mode, labelRes) ->
+                                FilterChip(
+                                    selected = preferences.defaultQualityMode == mode,
+                                    onClick = { onSetDefaultQuality(mode) },
+                                    label = { Text(stringResource(labelRes), maxLines = 1) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Column {
+                        Text(
+                            text = stringResource(
+                                R.string.settings_concurrent_downloads,
+                                preferences.maxConcurrentDownloads,
+                            ),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Slider(
+                            value = preferences.maxConcurrentDownloads.toFloat(),
+                            onValueChange = { onSetMaxConcurrentDownloads(it.roundToInt()) },
+                            valueRange = 1f..4f,
+                            steps = 2,
+                        )
+                    }
+
+                    Column {
+                        Text(
+                            text = stringResource(
+                                R.string.settings_concurrent_fragments,
+                                preferences.concurrentFragments,
+                            ),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Slider(
+                            value = preferences.concurrentFragments.toFloat(),
+                            onValueChange = { onSetConcurrentFragments(it.roundToInt()) },
+                            valueRange = 1f..8f,
+                            steps = 6,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Column {
+                            Text(
+                                text = stringResource(R.string.settings_save_folder),
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_save_folder_value),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (feedback.freeStorageLabel.isNotBlank()) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.settings_storage_free,
+                                        feedback.freeStorageLabel,
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                SettingsSectionCard(title = stringResource(R.string.settings_engine_section)) {
+                    val statusText = when (engineState) {
+                        is EngineState.Ready ->
+                            stringResource(R.string.engine_status_ready, engineState.version)
+                        is EngineState.Error ->
+                            stringResource(R.string.engine_status_error)
+                        else -> stringResource(R.string.engine_status_initializing)
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = onUpdateEngineClicked,
+                        enabled = !isUpdatingEngine,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("update_ytdlp_button"),
+                    ) {
+                        if (isUpdatingEngine) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(stringResource(R.string.engine_updating))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.SystemUpdate,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(stringResource(R.string.engine_update_btn))
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp, start = 16.dp, end = 16.dp),
+        )
+    }
+}
+
+@Composable
+private fun ShortcutActionCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 1.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(26.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UsageStat(label: String, value: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(text = value, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 1.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.titleSmall)
+            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = Modifier.testTag(testTag))
+    }
+}

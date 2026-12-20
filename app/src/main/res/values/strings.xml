@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BaixaJá</string>
+    <string name="share_label_analyze">Analisar no BaixaJá</string>
+    <string name="share_label_quick_save">Guardar no Coletor</string>
+
+    <!-- Bottom Navigation -->
+    <string name="tab_home">Início</string>
+    <string name="tab_saved">Salvos</string>
+    <string name="tab_queue">Fila</string>
+    <string name="tab_history">Histórico</string>
+    <string name="tab_settings">Mais</string>
+
+    <!-- Home / Paste Link -->
+    <string name="theme_toggle_desc">Alternar tema claro e escuro</string>
+    <string name="paste_link_hero_title">Baixe vídeos de quase qualquer site</string>
+    <string name="paste_link_hero_subtitle">Cole um ou vários links abaixo, ou partilhe diretamente de outro app.</string>
+    <string name="paste_input_label">Links de vídeo</string>
+    <string name="paste_input_placeholder">https://...\nCole um ou mais links (um por linha)</string>
+    <string name="btn_paste_clipboard">Colar da área de transferência</string>
+    <string name="btn_clear_links">Limpar</string>
+    <string name="btn_analyze_single">Analisar vídeo</string>
+    <string name="btn_analyze_multiple">Salvar %1$d links no Coletor</string>
+    <string name="clipboard_detected_title">Link detectado na área de transferência</string>
+    <string name="clipboard_detected_use">Usar link</string>
+    <string name="clipboard_detected_dismiss">Dispensar</string>
+    <string name="detected_links_header">Links prontos (%1$d)</string>
+    <string name="remove_link_desc">Remover link</string>
+    <string name="supported_sites_title">Sites compatíveis via yt-dlp</string>
+    <string name="notice_drm_title">Aviso sobre DRM e Telegram</string>
+    <string name="notice_drm_body">Vídeos protegidos por DRM não podem ser baixados. No Telegram, apenas links públicos (t.me/canal/123) são compatíveis.</string>
+    <string name="saved_shortcut_title">Coletor Rápido: %1$d link(s) salvo(s)</string>
+    <string name="saved_shortcut_subtitle">Toque para ver com prévia e baixar todos</string>
+    <string name="collector_tip_title">Janelinha rápida sem sair do YouTube</string>
+    <string name="collector_tip_body">No YouTube, TikTok ou Instagram, toque em Partilhar e escolha “Guardar no Coletor”. Uma mini janela salva o link sem fechar o app.</string>
+
+    <!-- Engine -->
+    <string name="engine_status_label">Motor yt-dlp</string>
+    <string name="engine_status_initializing">Inicializando motor…</string>
+    <string name="engine_status_ready">Pronto • %1$s</string>
+    <string name="engine_status_error">Indisponível neste dispositivo</string>
+    <string name="engine_update_btn">Atualizar yt-dlp</string>
+    <string name="engine_updating">Atualizando…</string>
+
+    <!-- Messages -->
+    <string name="clipboard_empty_msg">Nenhum link válido encontrado na área de transferência</string>
+    <string name="invalid_links_warning">%1$d linha(s) ignorada(s) por não conterem URL HTTP/HTTPS válida.</string>
+    <string name="shared_link_received">Link recebido pelo menu Partilhar</string>
+    <string name="btn_ok">Entendi</string>
+    <string name="btn_cancel">Cancelar</string>
+    <string name="btn_retry">Tentar de novo</string>
+    <string name="btn_back">Voltar</string>
+    <string name="btn_download">Baixar</string>
+    <string name="btn_share">Partilhar</string>
+    <string name="btn_delete">Apagar</string>
+
+    <!-- Metadata & Quality -->
+    <string name="metadata_title">Detalhes do vídeo</string>
+    <string name="metadata_loading">Analisando vídeo com yt-dlp…</string>
+    <string name="metadata_original_link">Link original</string>
+    <string name="metadata_copy_link">Copiar</string>
+    <string name="metadata_description">Descrição</string>
+    <string name="metadata_playlist_title">Playlist encontrada (%1$d vídeos)</string>
+    <string name="metadata_select_all">Todos</string>
+    <string name="metadata_select_none">Nenhum</string>
+    <string name="metadata_download_selected">Baixar selecionados (%1$d)</string>
+    <string name="quality_sheet_title">Escolher qualidade</string>
+    <string name="quality_sheet_subtitle">Somente formatos reais disponíveis neste vídeo</string>
+    <string name="quality_remember_choice">Lembrar minha escolha</string>
+    <string name="quality_approx_suffix">aproximado</string>
+    <string name="quality_tag_data_saver">Economiza dados</string>
+    <string name="quality_tag_balanced">Equilibrado</string>
+    <string name="quality_tag_high">Alta qualidade</string>
+    <string name="quality_preset_audio">Só áudio (MP3/M4A)</string>
+    <string name="quality_preset_best">Melhor qualidade disponível</string>
+    <string name="quality_preset_smallest">Menor tamanho possível</string>
+    <string name="mobile_data_warning_title">Aviso de dados móveis</string>
+    <string name="mobile_data_warning_body">Você está usando dados móveis. Este download deve consumir cerca de %1$s. Deseja iniciar agora ou aguardar Wi-Fi?</string>
+    <string name="mobile_data_download_now">Baixar agora</string>
+    <string name="mobile_data_wait_wifi">Aguardar Wi-Fi</string>
+    <string name="low_storage_warning_title">Espaço insuficiente</string>
+    <string name="low_storage_warning_body">O vídeo precisa de aproximadamente %1$s, mas há apenas %2$s livres no dispositivo.</string>
+
+    <!-- Saved Collector -->
+    <string name="saved_title">Coletor (Salvos)</string>
+    <string name="saved_empty_title">Nenhum link salvo ainda</string>
+    <string name="saved_empty_body">No YouTube, TikTok ou Instagram, toque em Partilhar → “Guardar no Coletor” para salvar links sem sair do vídeo.</string>
+    <string name="saved_download_all">Baixar todos (%1$d)</string>
+    <string name="saved_download_selected">Baixar (%1$d)</string>
+    <string name="saved_refresh_metadata">Atualizar prévias</string>
+
+    <!-- Queue -->
+    <string name="queue_title">Fila de downloads</string>
+    <string name="queue_empty_title">Sua fila está vazia</string>
+    <string name="queue_empty_body">Cole um link ou use o Coletor Rápido para começar a baixar em segundo plano.</string>
+    <string name="queue_pause">Pausar</string>
+    <string name="queue_resume">Retomar</string>
+    <string name="queue_status_queued">Na fila</string>
+    <string name="queue_status_downloading">Baixando</string>
+    <string name="queue_status_paused">Pausado</string>
+    <string name="queue_status_error">Erro</string>
+    <string name="queue_status_wifi_waiting">Aguardando Wi-Fi</string>
+
+    <!-- History & Player -->
+    <string name="history_title">Histórico</string>
+    <string name="history_empty_title">Nenhum download concluído</string>
+    <string name="history_empty_body">Os vídeos salvos na pasta Movies/BaixaJá aparecerão aqui.</string>
+    <string name="history_play">Reproduzir</string>
+    <string name="history_redownload">Rebaixar</string>
+    <string name="history_open_external">Abrir fora</string>
+
+    <!-- Extras & Settings -->
+    <string name="settings_title">Mais &amp; Ajustes</string>
+    <string name="extras_whatsapp_title">Status do WhatsApp</string>
+    <string name="extras_whatsapp_desc">Ler pasta de status e salvar vídeos na galeria</string>
+    <string name="extras_browser_title">Navegador interno (Cookies)</string>
+    <string name="extras_browser_desc">Entrar no Facebook/Instagram para vídeos com login</string>
+    <string name="data_usage_title">Consumo de dados</string>
+    <string name="data_usage_today">Hoje</string>
+    <string name="data_usage_week">7 dias</string>
+    <string name="data_usage_month">30 dias</string>
+    <string name="settings_appearance_section">Aparência</string>
+    <string name="settings_theme_system">Sistema</string>
+    <string name="settings_theme_light">Claro</string>
+    <string name="settings_theme_dark">Escuro</string>
+    <string name="settings_downloads_section">Downloads e economia</string>
+    <string name="settings_wifi_only">Baixar apenas por Wi-Fi</string>
+    <string name="settings_wifi_only_desc">Evita consumo de dados móveis</string>
+    <string name="settings_remember_quality">Lembrar minha escolha</string>
+    <string name="settings_remember_quality_desc">Mantém a última qualidade selecionada</string>
+    <string name="settings_default_quality">Qualidade padrão</string>
+    <string name="quality_always_ask">Perguntar</string>
+    <string name="quality_best">Melhor</string>
+    <string name="quality_smallest">Menor</string>
+    <string name="settings_concurrent_downloads">Downloads simultâneos: %1$d</string>
+    <string name="settings_concurrent_fragments">Fragmentos paralelos: %1$d</string>
+    <string name="settings_engine_section">Motor de extração</string>
+    <string name="settings_save_folder">Pasta de destino</string>
+    <string name="settings_save_folder_value">Movies/BaixaJá (MediaStore)</string>
+    <string name="settings_storage_free">Espaço livre disponível: %1$s</string>
+
+    <!-- WhatsApp Status -->
+    <string name="whatsapp_pick_folder">Selecionar pasta Status</string>
+    <string name="whatsapp_save_gallery">Salvar na galeria</string>
+    <string name="whatsapp_saved_ok">Status salvo na galeria!</string>
+    <string name="whatsapp_empty">Escolha a pasta Android/media/com.whatsapp/WhatsApp/Media/.Statuses</string>
+
+    <!-- Browser -->
+    <string name="browser_title">Navegador (Login &amp; Cookies)</string>
+    <string name="browser_save_cookies">Salvar cookies</string>
+    <string name="browser_capture_url">Analisar página</string>
+    <string name="browser_cookies_saved">Cookies salvos para o yt-dlp!</string>
+
+    <!-- Floating Janelinha Overlay -->
+    <string name="floating_collector_title">Janelinha Flutuante</string>
+    <string name="floating_collector_desc">Bolha sobre o YouTube/TikTok para colar e salvar links sem trocar de app</string>
+    <string name="floating_collector_active">Ativa sobre outros apps</string>
+    <string name="floating_collector_inactive">Desativada</string>
+    <string name="floating_collector_enable">Ativar Janelinha</string>
+    <string name="floating_collector_disable">Fechar Janelinha</string>
+    <string name="floating_collector_perm_title">Permitir sobrepor a outros apps</string>
+    <string name="floating_collector_perm_body">Para mostrar a bolha flutuante enquanto você navega no YouTube ou TikTok, autorize a opção “Sobrepor a outros apps” para o BaixaJá.\n\nVocê também pode usar Partilhar → “Guardar no Coletor” sem essa permissão.</string>
+    <string name="floating_collector_perm_action">Abrir ajustes</string>
+    <string name="floating_collector_notif_title">Janelinha BaixaJá ativa</string>
+    <string name="floating_collector_notif_text">Toque na bolha flutuante para salvar links de vídeo</string>
+    <string name="floating_collector_notif_stop">Fechar</string>
+    <string name="floating_collector_fix_scheme">Corrigir</string>
+
+    <!-- Notifications -->
+    <string name="notification_channel_downloads">Downloads de vídeos</string>
+    <string name="notification_channel_downloads_desc">Progresso, velocidade e controles dos downloads em segundo plano</string>
+    <string name="notification_channel_collector">Janelinha flutuante</string>
+    <string name="notification_channel_collector_desc">Mantém a bolha rápida do Coletor visível enquanto está ativada</string>
+</resources>

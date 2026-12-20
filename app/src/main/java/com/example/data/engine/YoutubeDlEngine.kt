@@ -1,0 +1,300 @@
+package com.example.data.engine
+
+import android.content.Context
+import android.util.Log
+import com.example.data.util.CookieStoreHelper
+import com.example.domain.model.VideoMetadata
+import com.example.domain.util.MetadataParser
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import javax.inject.Inject
+import javax.inject.Singleton
+
+sealed interface EngineState {
+    data object Idle : EngineState
+    data object Initializing : EngineState
+    data class Ready(val version: String, val ffmpegReady: Boolean) : EngineState
+    data class Error(val message: String) : EngineState
+}
+
+sealed interface EngineUpdateResult {
+    data class Updated(val version: String) : EngineUpdateResult
+    data class AlreadyUpToDate(val version: String) : EngineUpdateResult
+    data class Failed(val reason: String) : EngineUpdateResult
+}
+
+data class DownloadProgressSnapshot(
+    val percent: Float,
+    val etaSeconds: Long,
+    val speedText: String,
+)
+
+class DrmProtectedException(message: String) : IllegalStateException(message)
+
+@Singleton
+class YoutubeDlEngine @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val cookieStoreHelper: CookieStoreHelper,
+) {
+    private val initMutex = Mutex()
+    private val _engineState = MutableStateFlow<EngineState>(EngineState.Idle)
+    val engineState: StateFlow<EngineState> = _engineState.asStateFlow()
+
+    private val _isUpdating = MutableStateFlow(false)
+    val isUpdating: StateFlow<Boolean> = _isUpdating.asStateFlow()
+
+    private val speedRegex = Regex("""at\s+([0-9.]+[KMGTP]?i?B/s)""", RegexOption.IGNORE_CASE)
+
+    fun isFfmpegReady(): Boolean = (_engineState.value as? EngineState.Ready)?.ffmpegReady == true
+
+    fun isYouTubeUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("youtube.com") || lower.contains("youtu.be/")
+    }
+
+    suspend fun initialize(autoUpdate: Boolean = false) {
+        initMutex.withLock {
+            if (_engineState.value is EngineState.Ready) return
+            _engineState.value = EngineState.Initializing
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    YoutubeDL.getInstance().init(context)
+                    val ffmpegOk = runCatching {
+                        FFmpeg.getInstance().init(context)
+                    }.isSuccess
+                    val version = YoutubeDL.getInstance().version(context) ?: "yt-dlp"
+                    EngineState.Ready(version = version, ffmpegReady = ffmpegOk)
+                }
+            }
+            result.fold(
+                onSuccess = { readyState ->
+                    _engineState.value = readyState
+                    if (autoUpdate) {
+                        updateYoutubeDl()
+                    }
+                },
+                onFailure = { error ->
+                    Log.e(TAG, "Falha ao inicializar yt-dlp/FFmpeg", error)
+                    _engineState.value = EngineState.Error(
+                        error.localizedMessage ?: "Falha ao inicializar motor de vídeo",
+                    )
+                },
+            )
+        }
+    }
+
+    suspend fun updateYoutubeDl(): EngineUpdateResult {
+        if (_isUpdating.value) {
+            return EngineUpdateResult.AlreadyUpToDate(currentVersion())
+        }
+        if (_engineState.value !is EngineState.Ready) {
+            initialize(autoUpdate = false)
+            if (_engineState.value !is EngineState.Ready) {
+                val err = (_engineState.value as? EngineState.Error)?.message ?: "Motor indisponível"
+                return EngineUpdateResult.Failed(err)
+            }
+        }
+
+        _isUpdating.value = true
+        return try {
+            withContext(Dispatchers.IO) {
+                val status = YoutubeDL.getInstance().updateYoutubeDL(
+                    context,
+                    YoutubeDL.UpdateChannel.STABLE,
+                )
+                val newVersion = YoutubeDL.getInstance().version(context) ?: "yt-dlp"
+                val ffmpegOk = (_engineState.value as? EngineState.Ready)?.ffmpegReady ?: false
+                _engineState.value = EngineState.Ready(version = newVersion, ffmpegReady = ffmpegOk)
+
+                when (status) {
+                    YoutubeDL.UpdateStatus.DONE -> EngineUpdateResult.Updated(newVersion)
+                    YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE, null ->
+                        EngineUpdateResult.AlreadyUpToDate(newVersion)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Erro ao atualizar yt-dlp", e)
+            EngineUpdateResult.Failed(e.localizedMessage ?: "Sem conexão")
+        } finally {
+            _isUpdating.value = false
+        }
+    }
+
+    suspend fun fetchMetadata(url: String): Result<VideoMetadata> = withContext(Dispatchers.IO) {
+        if (_engineState.value !is EngineState.Ready) {
+            initialize(autoUpdate = false)
+        }
+        if (_engineState.value !is EngineState.Ready) {
+            return@withContext Result.failure(
+                IllegalStateException("Motor yt-dlp indisponível neste dispositivo/emulador."),
+            )
+        }
+
+        val clientChain: List<String?> = if (isYouTubeUrl(url)) {
+            listOf(
+                null,
+                "youtube:player_client=android_vr,android",
+                "youtube:player_client=tv_embedded,mweb,ios",
+            )
+        } else {
+            listOf(null)
+        }
+
+        var lastError: Throwable? = null
+        for (extractorArgs in clientChain) {
+            val attempt = runCatching {
+                val request = YoutubeDLRequest(url).apply {
+                    addOption("--dump-single-json")
+                    addOption("--no-warnings")
+                    addOption("--flat-playlist")
+                    addOption("--force-ipv4")
+                    addOption("--socket-timeout", "20")
+                    addOption("--retries", "2")
+                    if (extractorArgs != null) {
+                        addOption("--extractor-args", extractorArgs)
+                    }
+                    cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
+                        addOption("--cookies", path)
+                    }
+                }
+                val response = YoutubeDL.getInstance().execute(request)
+                val jsonOutput = response.out.trim()
+                if (jsonOutput.isBlank()) {
+                    val rawErr = response.err.orEmpty()
+                    val classified = MetadataParser.classifyError(url, rawErr)
+                    if (classified.contains("DRM", ignoreCase = true)) {
+                        throw DrmProtectedException(classified)
+                    }
+                    throw IllegalStateException(rawErr.ifBlank { classified })
+                }
+                val metadata = MetadataParser.parseJson(url, jsonOutput)
+                if (metadata.isDrmProtected) {
+                    throw DrmProtectedException(
+                        "Este vídeo possui proteção DRM e não pode ser baixado.",
+                    )
+                }
+                metadata
+            }
+
+            attempt.onSuccess { return@withContext Result.success(it) }
+            val err = attempt.exceptionOrNull()
+            if (err is DrmProtectedException) {
+                return@withContext Result.failure(err)
+            }
+            lastError = err
+            Log.w(TAG, "Tentativa de metadados falhou (client=$extractorArgs): ${err?.message}")
+        }
+
+        Result.failure(
+            IllegalStateException(
+                MetadataParser.classifyError(url, lastError?.message),
+                lastError,
+            ),
+        )
+    }
+
+    suspend fun downloadMedia(
+        processId: String,
+        url: String,
+        outputDir: File,
+        formatSelector: String,
+        isAudioOnly: Boolean,
+        concurrentFragments: Int,
+        allowFfmpegPostProcess: Boolean = isFfmpegReady(),
+        extractorArgs: String? = null,
+        onProgress: (DownloadProgressSnapshot) -> Unit,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        if (_engineState.value !is EngineState.Ready) {
+            initialize(autoUpdate = false)
+        }
+        if (_engineState.value !is EngineState.Ready) {
+            return@withContext Result.failure(
+                IllegalStateException("Motor yt-dlp indisponível neste dispositivo."),
+            )
+        }
+
+        if (!outputDir.exists()) outputDir.mkdirs()
+
+        runCatching {
+            val request = YoutubeDLRequest(url).apply {
+                addOption("--no-mtime")
+                addOption("--continue")
+                addOption("--no-warnings")
+                addOption("--force-ipv4")
+                addOption("--socket-timeout", "25")
+                addOption("--retries", "3")
+                addOption("--fragment-retries", "5")
+                addOption("--concurrent-fragments", concurrentFragments.coerceIn(1, 8).toString())
+                addOption("-o", File(outputDir, "%(title).70s [%(id)s].%(ext)s").absolutePath)
+
+                if (extractorArgs != null) {
+                    addOption("--extractor-args", extractorArgs)
+                }
+
+                if (isAudioOnly) {
+                    if (allowFfmpegPostProcess) {
+                        addOption("-f", formatSelector.ifBlank { "bestaudio/best" })
+                        addOption("-x")
+                        addOption("--audio-format", "mp3")
+                        addOption("--audio-quality", "0")
+                    } else {
+                        addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
+                    }
+                } else {
+                    if (allowFfmpegPostProcess) {
+                        addOption("-f", formatSelector.ifBlank { "bestvideo+bestaudio/best" })
+                        addOption("--merge-output-format", "mp4")
+                    } else {
+                        addOption("-f", "best[ext=mp4]/best")
+                    }
+                }
+
+                cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
+                    addOption("--cookies", path)
+                }
+            }
+
+            YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                val speed = speedRegex.find(line)?.groupValues?.getOrNull(1).orEmpty()
+                onProgress(
+                    DownloadProgressSnapshot(
+                        percent = progress.coerceIn(0f, 100f),
+                        etaSeconds = etaInSeconds,
+                        speedText = speed,
+                    ),
+                )
+            }
+
+            val completedFile = outputDir.listFiles()
+                ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
+                ?.maxByOrNull { it.lastModified() }
+                ?: error("Arquivo final não encontrado após o download")
+
+            completedFile
+        }
+    }
+
+    fun destroyProcess(processId: String) {
+        runCatching {
+            YoutubeDL.getInstance().destroyProcessById(processId)
+        }
+    }
+
+    private fun currentVersion(): String {
+        return (_engineState.value as? EngineState.Ready)?.version ?: "yt-dlp"
+    }
+
+    private companion object {
+        const val TAG = "YoutubeDlEngine"
+    }
+}

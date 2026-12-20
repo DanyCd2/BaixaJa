@@ -1,0 +1,393 @@
+package com.example.worker
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.hilt.work.HiltWorker
+import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
+import androidx.work.WorkerParameters
+import com.example.MainActivity
+import com.example.R
+import com.example.data.engine.YoutubeDlEngine
+import com.example.data.local.dao.DownloadDao
+import com.example.data.preferences.UserPreferencesRepository
+import com.example.data.repository.DataUsageRepository
+import com.example.data.util.MediaStoreSaver
+import com.example.data.util.NetworkMonitor
+import com.example.domain.model.DownloadStatus
+import com.example.domain.util.Formatters
+import com.example.domain.util.MetadataParser
+import com.example.service.DownloadActionReceiver
+import com.example.service.DownloadServiceConstants
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedInject
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.io.File
+import kotlin.math.roundToLong
+
+@HiltWorker
+class DownloadWorker @AssistedInject constructor(
+    @Assisted private val appContext: Context,
+    @Assisted workerParams: WorkerParameters,
+    private val downloadDao: DownloadDao,
+    private val youtubeDlEngine: YoutubeDlEngine,
+    private val mediaStoreSaver: MediaStoreSaver,
+    private val dataUsageRepository: DataUsageRepository,
+    private val preferencesRepository: UserPreferencesRepository,
+    private val networkMonitor: NetworkMonitor,
+) : CoroutineWorker(appContext, workerParams) {
+
+    override suspend fun doWork(): Result {
+        val downloadId = inputData.getLong(DownloadWorkConstants.KEY_DOWNLOAD_ID, -1L)
+        if (downloadId <= 0L) return Result.failure()
+
+        val entity = downloadDao.getById(downloadId) ?: return Result.success()
+        if (entity.status == DownloadStatus.PAUSED.name || entity.status == DownloadStatus.COMPLETED.name) {
+            return Result.success()
+        }
+
+        val prefs = preferencesRepository.preferencesFlow.first()
+        val requireWifi = entity.wifiOnly || prefs.wifiOnly
+        if (!networkMonitor.isConnected() || (requireWifi && !networkMonitor.isWifi())) {
+            downloadDao.updateStatus(downloadId, DownloadStatus.PAUSED.name, "Aguardando rede")
+            return Result.retry()
+        }
+
+        val processId = "dl_$downloadId"
+        val tempDir = File(appContext.filesDir, "downloads/$downloadId")
+        val notifId = notificationIdFor(downloadId)
+
+        downloadDao.updateStatus(downloadId, DownloadStatus.DOWNLOADING.name, null)
+        val foregroundOk = runCatching {
+            setForeground(createForegroundInfo(notifId, downloadId, entity.title, 0, "Iniciando…"))
+        }.isSuccess
+        if (!foregroundOk) {
+            updateProgressNotification(notifId, downloadId, entity.title, 0, "Iniciando…")
+        }
+
+        var lastDbUpdate = 0L
+        val dbScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+        )
+
+        val progressHandler: (com.example.data.engine.DownloadProgressSnapshot) -> Unit = { snapshot ->
+            val now = System.currentTimeMillis()
+            lastDbProgress = snapshot
+            if (now - lastDbUpdate >= 450L || snapshot.percent >= 99.9f) {
+                lastDbUpdate = now
+                val estBytes = if (entity.estimatedBytes > 0L) {
+                    ((snapshot.percent / 100f) * entity.estimatedBytes).roundToLong()
+                } else {
+                    0L
+                }
+                val detail = buildString {
+                    if (snapshot.speedText.isNotBlank()) append(snapshot.speedText)
+                    val eta = Formatters.formatEta(snapshot.etaSeconds)
+                    if (eta.isNotBlank()) {
+                        if (isNotEmpty()) append(" • ")
+                        append(eta)
+                    }
+                }.ifBlank { "Baixando…" }
+
+                updateProgressNotification(
+                    notifId = notifId,
+                    downloadId = downloadId,
+                    title = entity.title,
+                    progress = snapshot.percent.toInt(),
+                    detail = detail,
+                )
+                dbScope.launch {
+                    downloadDao.updateProgress(
+                        id = downloadId,
+                        progress = snapshot.percent,
+                        downloadedBytes = estBytes,
+                        speedText = snapshot.speedText,
+                        etaSeconds = snapshot.etaSeconds,
+                        status = DownloadStatus.DOWNLOADING.name,
+                    )
+                }
+            }
+        }
+
+        val downloadResult = try {
+            val initialAttempt = youtubeDlEngine.downloadMedia(
+                processId = processId,
+                url = entity.url,
+                outputDir = tempDir,
+                formatSelector = entity.formatSelector,
+                isAudioOnly = entity.isAudioOnly,
+                concurrentFragments = prefs.concurrentFragments,
+                onProgress = progressHandler,
+            )
+
+            if (initialAttempt.isFailure && !isStopped) {
+                val errMsg = initialAttempt.exceptionOrNull()?.message.orEmpty().lowercase()
+                val isFfmpegIssue = "ffmpeg" in errMsg || "ffprobe" in errMsg ||
+                    "postprocessing" in errMsg || "audio conversion" in errMsg
+                val isYouTubeClientIssue = youtubeDlEngine.isYouTubeUrl(entity.url) && (
+                    "403" in errMsg || "not a bot" in errMsg || "sign in to confirm" in errMsg ||
+                        "requested format" in errMsg
+                    )
+
+                when {
+                    isFfmpegIssue -> {
+                        youtubeDlEngine.downloadMedia(
+                            processId = processId,
+                            url = entity.url,
+                            outputDir = tempDir,
+                            formatSelector = if (entity.isAudioOnly) "bestaudio[ext=m4a]/bestaudio/best" else "best[ext=mp4]/best",
+                            isAudioOnly = entity.isAudioOnly,
+                            concurrentFragments = prefs.concurrentFragments,
+                            allowFfmpegPostProcess = false,
+                            onProgress = progressHandler,
+                        )
+                    }
+                    isYouTubeClientIssue -> {
+                        youtubeDlEngine.downloadMedia(
+                            processId = processId,
+                            url = entity.url,
+                            outputDir = tempDir,
+                            formatSelector = entity.formatSelector,
+                            isAudioOnly = entity.isAudioOnly,
+                            concurrentFragments = prefs.concurrentFragments,
+                            allowFfmpegPostProcess = youtubeDlEngine.isFfmpegReady(),
+                            extractorArgs = "youtube:player_client=android_vr,android",
+                            onProgress = progressHandler,
+                        )
+                    }
+                    else -> initialAttempt
+                }
+            } else {
+                initialAttempt
+            }
+        } finally {
+            dbScope.cancel()
+        }
+
+        if (isStopped) {
+            youtubeDlEngine.destroyProcess(processId)
+            val latest = downloadDao.getById(downloadId)
+            if (latest?.status == DownloadStatus.PAUSED.name) {
+                showPausedNotification(notifId, downloadId, entity.title)
+            }
+            return Result.success()
+        }
+
+        // Persist final progress snapshot
+        lastDbProgress?.let { snap ->
+            val est = if (entity.estimatedBytes > 0L) {
+                ((snap.percent / 100f) * entity.estimatedBytes).roundToLong()
+            } else {
+                0L
+            }
+            downloadDao.updateProgress(
+                id = downloadId,
+                progress = snap.percent,
+                downloadedBytes = est,
+                speedText = snap.speedText,
+                etaSeconds = snap.etaSeconds,
+                status = DownloadStatus.DOWNLOADING.name,
+            )
+        }
+
+        return downloadResult.fold(
+            onSuccess = { downloadedFile ->
+                val saveRes = mediaStoreSaver.saveFileToGallery(
+                    sourceFile = downloadedFile,
+                    desiredTitle = entity.title,
+                    isAudioOnly = entity.isAudioOnly,
+                )
+                saveRes.fold(
+                    onSuccess = { (mediaUri, finalBytes) ->
+                        tempDir.deleteRecursively()
+                        dataUsageRepository.addDownloadedBytes(finalBytes)
+                        downloadDao.markCompleted(
+                            id = downloadId,
+                            mediaUri = mediaUri.toString(),
+                            finalBytes = finalBytes,
+                        )
+                        showCompletedNotification(notifId, entity.title)
+                        Result.success()
+                    },
+                    onFailure = { err ->
+                        downloadDao.updateStatus(
+                            downloadId,
+                            DownloadStatus.ERROR.name,
+                            err.localizedMessage ?: "Erro ao salvar na galeria",
+                        )
+                        Result.failure()
+                    },
+                )
+            },
+            onFailure = { err ->
+                val current = downloadDao.getById(downloadId)
+                if (current == null) {
+                    tempDir.deleteRecursively()
+                    return Result.success()
+                }
+                if (current.status == DownloadStatus.PAUSED.name) {
+                    showPausedNotification(notifId, downloadId, entity.title)
+                    return Result.success()
+                }
+                val rawMsg = err.localizedMessage.orEmpty()
+                val isNetworkIssue = !networkMonitor.isConnected() ||
+                    rawMsg.contains("network", true) ||
+                    rawMsg.contains("timed out", true) ||
+                    rawMsg.contains("unable to resolve", true) ||
+                    rawMsg.contains("connection reset", true)
+
+                if (isNetworkIssue) {
+                    downloadDao.updateStatus(
+                        downloadId,
+                        DownloadStatus.PAUSED.name,
+                        "Pausado: sem internet. Retomará automaticamente.",
+                    )
+                    showPausedNotification(notifId, downloadId, entity.title)
+                    Result.retry()
+                } else {
+                    val humanMsg = MetadataParser.classifyError(entity.url, rawMsg)
+                    downloadDao.updateStatus(
+                        downloadId,
+                        DownloadStatus.ERROR.name,
+                        humanMsg.take(220),
+                    )
+                    showErrorNotification(notifId, entity.title)
+                    Result.failure()
+                }
+            },
+        )
+    }
+
+    @Volatile
+    private var lastDbProgress: com.example.data.engine.DownloadProgressSnapshot? = null
+
+    private fun createForegroundInfo(
+        notifId: Int,
+        downloadId: Long,
+        title: String,
+        progress: Int,
+        detail: String,
+    ): ForegroundInfo {
+        val notification = buildActiveNotification(downloadId, title, progress, detail)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(notifId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(notifId, notification)
+        }
+    }
+
+    private fun updateProgressNotification(
+        notifId: Int,
+        downloadId: Long,
+        title: String,
+        progress: Int,
+        detail: String,
+    ) {
+        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
+        runCatching {
+            manager.notify(notifId, buildActiveNotification(downloadId, title, progress, detail))
+        }
+    }
+
+    private fun buildActiveNotification(
+        downloadId: Long,
+        title: String,
+        progress: Int,
+        detail: String,
+    ): Notification {
+        val openIntent = PendingIntent.getActivity(
+            appContext,
+            downloadId.toInt(),
+            Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val pauseIntent = actionPendingIntent(DownloadServiceConstants.ACTION_PAUSE, downloadId, 1)
+        val cancelIntent = actionPendingIntent(DownloadServiceConstants.ACTION_CANCEL, downloadId, 2)
+
+        return NotificationCompat.Builder(appContext, DownloadServiceConstants.NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(title.ifBlank { "Baixando vídeo…" })
+            .setContentText(detail)
+            .setProgress(100, progress.coerceIn(0, 100), progress <= 0)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openIntent)
+            .addAction(0, appContext.getString(R.string.queue_pause), pauseIntent)
+            .addAction(0, appContext.getString(R.string.btn_cancel), cancelIntent)
+            .build()
+    }
+
+    private fun showPausedNotification(notifId: Int, downloadId: Long, title: String) {
+        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
+        val resumeIntent = actionPendingIntent(DownloadServiceConstants.ACTION_RESUME, downloadId, 3)
+        val cancelIntent = actionPendingIntent(DownloadServiceConstants.ACTION_CANCEL, downloadId, 4)
+
+        val notif = NotificationCompat.Builder(appContext, DownloadServiceConstants.NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_pause)
+            .setContentTitle(title)
+            .setContentText("Download pausado • toque em Retomar")
+            .setOngoing(false)
+            .setOnlyAlertOnce(true)
+            .addAction(0, appContext.getString(R.string.queue_resume), resumeIntent)
+            .addAction(0, appContext.getString(R.string.btn_cancel), cancelIntent)
+            .build()
+        manager.notify(notifId, notif)
+    }
+
+    private fun showCompletedNotification(notifId: Int, title: String) {
+        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
+        val openIntent = PendingIntent.getActivity(
+            appContext,
+            notifId,
+            Intent(appContext, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notif = NotificationCompat.Builder(appContext, DownloadServiceConstants.NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Concluído")
+            .setContentText(title)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .build()
+        manager.notify(notifId, notif)
+    }
+
+    private fun showErrorNotification(notifId: Int, title: String) {
+        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
+        val notif = NotificationCompat.Builder(appContext, DownloadServiceConstants.NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle("Falha no download")
+            .setContentText(title)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(notifId, notif)
+    }
+
+    private fun actionPendingIntent(action: String, downloadId: Long, salt: Int): PendingIntent {
+        val intent = Intent(appContext, DownloadActionReceiver::class.java).apply {
+            this.action = action
+            putExtra(DownloadServiceConstants.EXTRA_DOWNLOAD_ID, downloadId)
+        }
+        val reqCode = ((downloadId * 10) + salt).toInt()
+        return PendingIntent.getBroadcast(
+            appContext,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    companion object {
+        fun notificationIdFor(downloadId: Long): Int = (20_000L + downloadId).toInt()
+    }
+}

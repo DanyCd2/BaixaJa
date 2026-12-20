@@ -1,0 +1,106 @@
+package com.example.ui.settings
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.engine.EngineState
+import com.example.data.engine.EngineUpdateResult
+import com.example.data.engine.YoutubeDlEngine
+import com.example.data.preferences.UserPreferences
+import com.example.data.preferences.UserPreferencesRepository
+import com.example.data.repository.DataUsageRepository
+import com.example.data.util.CookieStoreHelper
+import com.example.data.util.StorageHelper
+import com.example.domain.model.DataUsageSummary
+import com.example.domain.model.DefaultQualityMode
+import com.example.domain.model.ThemeMode
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class SettingsFeedback(
+    val message: String? = null,
+    val freeStorageLabel: String = "",
+)
+
+@HiltViewModel
+class SettingsViewModel @Inject constructor(
+    private val preferencesRepository: UserPreferencesRepository,
+    private val youtubeDlEngine: YoutubeDlEngine,
+    private val storageHelper: StorageHelper,
+    dataUsageRepository: DataUsageRepository,
+    val cookieStoreHelper: CookieStoreHelper,
+) : ViewModel() {
+
+    val preferences: StateFlow<UserPreferences> = preferencesRepository.preferencesFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = UserPreferences(),
+        )
+
+    val dataUsage: StateFlow<DataUsageSummary> = dataUsageRepository.summaryFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = DataUsageSummary(),
+        )
+
+    val engineState: StateFlow<EngineState> = youtubeDlEngine.engineState
+    val isUpdatingEngine: StateFlow<Boolean> = youtubeDlEngine.isUpdating
+
+    private val _feedback = MutableStateFlow(
+        SettingsFeedback(freeStorageLabel = storageHelper.formatBytes(storageHelper.getAvailableBytes())),
+    )
+    val feedback: StateFlow<SettingsFeedback> = _feedback.asStateFlow()
+
+    fun refreshStorage() {
+        _feedback.update {
+            it.copy(freeStorageLabel = storageHelper.formatBytes(storageHelper.getAvailableBytes()))
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
+    }
+
+    fun setWifiOnly(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setWifiOnly(enabled) }
+    }
+
+    fun setRememberQualityChoice(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setRememberQualityChoice(enabled) }
+    }
+
+    fun setDefaultQualityMode(mode: DefaultQualityMode) {
+        viewModelScope.launch { preferencesRepository.setDefaultQualityMode(mode) }
+    }
+
+    fun setMaxConcurrentDownloads(count: Int) {
+        viewModelScope.launch { preferencesRepository.setMaxConcurrentDownloads(count) }
+    }
+
+    fun setConcurrentFragments(count: Int) {
+        viewModelScope.launch { preferencesRepository.setConcurrentFragments(count) }
+    }
+
+    fun updateYoutubeDlNow() {
+        viewModelScope.launch {
+            val message = when (val result = youtubeDlEngine.updateYoutubeDl()) {
+                is EngineUpdateResult.Updated -> "yt-dlp atualizado para ${result.version}"
+                is EngineUpdateResult.AlreadyUpToDate -> "Já está na versão mais recente (${result.version})"
+                is EngineUpdateResult.Failed -> "Falha ao atualizar: ${result.reason}"
+            }
+            _feedback.update { it.copy(message = message) }
+        }
+    }
+
+    fun clearMessage() {
+        _feedback.update { it.copy(message = null) }
+    }
+}

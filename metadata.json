@@ -1,0 +1,6 @@
+{
+  "name": "BaixaJá",
+  "description": "App Android de download de vídeos com yt-dlp, FFmpeg, escolha de qualidade e fila em segundo plano.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
