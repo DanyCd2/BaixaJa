@@ -231,10 +231,14 @@ def _get_yt_dlp_version() -> str:
     global _cached_yt_dlp_version
     if _cached_yt_dlp_version is None:
         try:
-            out = subprocess.check_output(["yt-dlp", "--version"], text=True, timeout=10)
-            _cached_yt_dlp_version = out.strip() or "yt-dlp"
+            import yt_dlp.version  # type: ignore
+            _cached_yt_dlp_version = str(getattr(yt_dlp.version, "__version__", "")).strip() or "yt-dlp"
         except Exception:
-            _cached_yt_dlp_version = "unknown"
+            try:
+                out = subprocess.check_output(["yt-dlp", "--version"], text=True, timeout=10)
+                _cached_yt_dlp_version = out.strip() or "yt-dlp"
+            except Exception:
+                _cached_yt_dlp_version = "unknown"
     return _cached_yt_dlp_version
 
 
@@ -272,7 +276,7 @@ def _cleanup_expired_jobs() -> None:
 threading.Thread(target=_cleanup_expired_jobs, daemon=True).start()
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def root():
     return {
         "ok": True,
@@ -283,7 +287,7 @@ def root():
     }
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {
         "ok": True,
@@ -309,7 +313,15 @@ def analyze(req: AnalyzeRequest):
         )
 
         last_err = ""
+        # Keep total /analyze wall-clock below Render's ~100s HTTP proxy timeout so we return
+        # a clean JSON error instead of an upstream 502 Bad Gateway.
+        deadline = time.monotonic() + 75.0
         for idx, (extractor_args, use_cookies) in enumerate(attempts):
+            remaining = deadline - time.monotonic()
+            if remaining <= 4.0:
+                if not last_err:
+                    last_err = "Tempo limite do servidor atingido ao analisar o vídeo."
+                break
             if is_yt:
                 with youtube_lock:
                     global last_youtube_hit_ts
@@ -339,12 +351,13 @@ def analyze(req: AnalyzeRequest):
                 cmd.extend(["--cookies", str(cookie_path)])
             cmd.append(url)
 
+            per_attempt_timeout = max(5, min(25, int(deadline - time.monotonic())))
             try:
                 proc = subprocess.run(
                     cmd,
                     capture_output=True,
                     text=True,
-                    timeout=35,
+                    timeout=per_attempt_timeout,
                     check=False,
                 )
             except subprocess.TimeoutExpired:
