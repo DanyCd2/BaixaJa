@@ -13,6 +13,7 @@ import com.example.data.util.CookieStoreHelper
 import com.example.data.util.StorageHelper
 import com.example.domain.model.DataUsageSummary
 import com.example.domain.model.DefaultQualityMode
+import com.example.domain.model.RemoteServerMode
 import com.example.domain.model.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -124,6 +125,21 @@ class SettingsViewModel @Inject constructor(
                         "Modo servidor externo ativado"
                     } else {
                         "Modo motor interno (celular) ativado"
+                    },
+                )
+            }
+        }
+    }
+
+    fun setRemoteServerMode(mode: RemoteServerMode) {
+        viewModelScope.launch {
+            preferencesRepository.setRemoteServerMode(mode)
+            _feedback.update {
+                it.copy(
+                    message = if (mode == RemoteServerMode.HYBRID) {
+                        "Modo híbrido: analisa na nuvem e baixa direto no celular"
+                    } else {
+                        "Modo completo: analisa e baixa pelo servidor"
                     },
                 )
             }

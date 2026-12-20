@@ -14,6 +14,10 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.example.MainActivity
 import com.example.R
+import com.example.data.engine.DirectStreamDownloader
+import com.example.data.engine.DirectStreamPlan
+import com.example.data.engine.DirectStreamResolver
+import com.example.data.engine.HttpExpiredException
 import com.example.data.engine.MetadataInfoCache
 import com.example.data.engine.RemoteServerClient
 import com.example.data.engine.YoutubeDlEngine
@@ -25,6 +29,7 @@ import com.example.data.util.MediaStoreSaver
 import com.example.data.util.NetworkMonitor
 import com.example.domain.model.DownloadDestinationMode
 import com.example.domain.model.DownloadStatus
+import com.example.domain.model.RemoteServerMode
 import com.example.domain.util.Formatters
 import com.example.domain.util.MetadataParser
 import com.example.service.DownloadActionReceiver
@@ -44,6 +49,7 @@ class DownloadWorker @AssistedInject constructor(
     private val downloadDao: DownloadDao,
     private val youtubeDlEngine: YoutubeDlEngine,
     private val remoteServerClient: RemoteServerClient,
+    private val directStreamDownloader: DirectStreamDownloader,
     private val cookieStoreHelper: CookieStoreHelper,
     private val metadataInfoCache: MetadataInfoCache,
     private val mediaStoreSaver: MediaStoreSaver,
@@ -79,6 +85,7 @@ class DownloadWorker @AssistedInject constructor(
         val cachedInfo = if (remoteBaseUrl == null) metadataInfoCache.getFresh(entity.url) else null
 
         val startupLabel = when {
+            remoteBaseUrl != null && prefs.remoteServerMode == RemoteServerMode.HYBRID -> "A preparar download direto…"
             remoteBaseUrl != null -> "A ligar ao servidor…"
             cachedInfo != null -> "A iniciar rápido…"
             else -> "A ligar ao servidor…"
@@ -108,10 +115,11 @@ class DownloadWorker @AssistedInject constructor(
             lastDbProgress = snapshot
             if (now - lastDbUpdate >= 450L || snapshot.percent >= 99.9f) {
                 lastDbUpdate = now
-                val estBytes = if (entity.estimatedBytes > 0L) {
-                    ((snapshot.percent / 100f) * entity.estimatedBytes).roundToLong()
-                } else {
-                    0L
+                val estBytes = when {
+                    snapshot.downloadedBytes >= 0L -> snapshot.downloadedBytes
+                    entity.estimatedBytes > 0L ->
+                        ((snapshot.percent / 100f) * entity.estimatedBytes).roundToLong()
+                    else -> 0L
                 }
                 val detail = buildString {
                     if (snapshot.speedText.isNotBlank()) append(snapshot.speedText)
@@ -143,9 +151,20 @@ class DownloadWorker @AssistedInject constructor(
         }
 
         val isYt = youtubeDlEngine.isYouTubeUrl(entity.url)
-        val downloadResult: kotlin.Result<File> = if (remoteBaseUrl != null) {
-            try {
-                runRemoteDownload(
+        val useHybrid = remoteBaseUrl != null && prefs.remoteServerMode == RemoteServerMode.HYBRID
+        val downloadResult: kotlin.Result<File> = try {
+            when {
+                useHybrid -> runHybridDownload(
+                    baseUrl = remoteBaseUrl!!,
+                    apiKey = prefs.remoteServerApiKey,
+                    processId = processId,
+                    entity = entity,
+                    outputDir = tempDir,
+                    isYouTube = isYt,
+                    concurrentFragments = prefs.concurrentFragments,
+                    onProgress = progressHandler,
+                )
+                remoteBaseUrl != null -> runRemoteDownload(
                     baseUrl = remoteBaseUrl,
                     apiKey = prefs.remoteServerApiKey,
                     entity = entity,
@@ -153,107 +172,18 @@ class DownloadWorker @AssistedInject constructor(
                     isYouTube = isYt,
                     onProgress = progressHandler,
                 )
-            } finally {
-                dbScope.cancel()
+                else -> runLocalDownload(
+                    processId = processId,
+                    entity = entity,
+                    outputDir = tempDir,
+                    isYouTube = isYt,
+                    concurrentFragments = prefs.concurrentFragments,
+                    cachedInfo = cachedInfo,
+                    onProgress = progressHandler,
+                )
             }
-        } else {
-            try {
-            val initialAttempt = youtubeDlEngine.downloadMedia(
-                processId = processId,
-                url = entity.url,
-                outputDir = tempDir,
-                formatSelector = entity.formatSelector,
-                isAudioOnly = entity.isAudioOnly,
-                concurrentFragments = prefs.concurrentFragments,
-                extractorArgs = cachedInfo?.extractorArgs,
-                infoJsonFile = cachedInfo?.infoJsonFile,
-                useCookies = if (isYt) {
-                    cachedInfo == null && youtubeDlEngine.lastWinningYouTubeUsesCookies()
-                } else {
-                    true
-                },
-                forceIpv4 = false,
-                onProgress = progressHandler,
-            )
-
-            if (initialAttempt.isFailure && !isStopped) {
-                val errMsg = initialAttempt.exceptionOrNull()?.message.orEmpty().lowercase()
-                val usedCache = cachedInfo != null
-                val isFfmpegIssue = "ffmpeg" in errMsg || "ffprobe" in errMsg ||
-                    "postprocessing" in errMsg || "audio conversion" in errMsg
-
-                when {
-                    isFfmpegIssue -> {
-                        youtubeDlEngine.downloadMedia(
-                            processId = processId,
-                            url = entity.url,
-                            outputDir = tempDir,
-                            formatSelector = if (entity.isAudioOnly) "bestaudio[ext=m4a]/bestaudio/best" else "best[ext=mp4]/best",
-                            isAudioOnly = entity.isAudioOnly,
-                            concurrentFragments = prefs.concurrentFragments,
-                            allowFfmpegPostProcess = false,
-                            extractorArgs = cachedInfo?.extractorArgs,
-                            infoJsonFile = null,
-                            useCookies = !isYt,
-                            forceIpv4 = false,
-                            onProgress = progressHandler,
-                        )
-                    }
-                    isYt && !youtubeDlEngine.isNonRetryableError(errMsg) -> {
-                        if (usedCache) {
-                            metadataInfoCache.invalidate(entity.url)
-                        }
-                        val chain = youtubeDlEngine.buildYouTubeAttemptChain(
-                            preferredExtractorArgs = cachedInfo?.extractorArgs,
-                        )
-                        var lastAttemptResult: kotlin.Result<File> = initialAttempt
-                        for (spec in chain) {
-                            if (isStopped) break
-                            val attemptRes = youtubeDlEngine.downloadMedia(
-                                processId = processId,
-                                url = entity.url,
-                                outputDir = tempDir,
-                                formatSelector = entity.formatSelector,
-                                isAudioOnly = entity.isAudioOnly,
-                                concurrentFragments = prefs.concurrentFragments,
-                                allowFfmpegPostProcess = youtubeDlEngine.isFfmpegReady(),
-                                extractorArgs = spec.extractorArgs,
-                                infoJsonFile = null,
-                                useCookies = spec.useCookies,
-                                forceIpv4 = spec.forceIpv4,
-                                onProgress = progressHandler,
-                            )
-                            lastAttemptResult = attemptRes
-                            if (attemptRes.isSuccess) break
-                            if (youtubeDlEngine.isNonRetryableError(attemptRes.exceptionOrNull()?.message)) break
-                        }
-                        lastAttemptResult
-                    }
-                    usedCache -> {
-                        metadataInfoCache.invalidate(entity.url)
-                        youtubeDlEngine.downloadMedia(
-                            processId = processId,
-                            url = entity.url,
-                            outputDir = tempDir,
-                            formatSelector = entity.formatSelector,
-                            isAudioOnly = entity.isAudioOnly,
-                            concurrentFragments = prefs.concurrentFragments,
-                            allowFfmpegPostProcess = youtubeDlEngine.isFfmpegReady(),
-                            extractorArgs = cachedInfo?.extractorArgs,
-                            infoJsonFile = null,
-                            useCookies = !isYt,
-                            forceIpv4 = false,
-                            onProgress = progressHandler,
-                        )
-                    }
-                    else -> initialAttempt
-                }
-            } else {
-                initialAttempt
-            }
-            } finally {
-                dbScope.cancel()
-            }
+        } finally {
+            dbScope.cancel()
         }
 
         if (isStopped) {
@@ -267,10 +197,11 @@ class DownloadWorker @AssistedInject constructor(
 
         // Persist final progress snapshot
         lastDbProgress?.let { snap ->
-            val est = if (entity.estimatedBytes > 0L) {
-                ((snap.percent / 100f) * entity.estimatedBytes).roundToLong()
-            } else {
-                0L
+            val est = when {
+                snap.downloadedBytes >= 0L -> snap.downloadedBytes
+                entity.estimatedBytes > 0L ->
+                    ((snap.percent / 100f) * entity.estimatedBytes).roundToLong()
+                else -> 0L
             }
             downloadDao.updateProgress(
                 id = downloadId,
@@ -580,6 +511,357 @@ class DownloadWorker @AssistedInject constructor(
             remoteServerClient.cancelJob(baseUrl, apiKey, jobId)
             throw e
         }
+    }
+
+    private suspend fun runHybridDownload(
+        baseUrl: String,
+        apiKey: String,
+        processId: String,
+        entity: com.example.data.local.entity.DownloadEntity,
+        outputDir: File,
+        isYouTube: Boolean,
+        concurrentFragments: Int,
+        onProgress: (com.example.data.engine.DownloadProgressSnapshot) -> Unit,
+    ): kotlin.Result<File> {
+        var refreshedOnce = false
+        var cachedRawJson: String? = metadataInfoCache.getFresh(entity.url)?.infoJsonFile?.let { file ->
+            runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
+
+        val cookiesText = if (!isYouTube) {
+            cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
+                runCatching { File(path).readText(Charsets.UTF_8) }.getOrNull()
+            }
+        } else {
+            null
+        }
+
+        suspend fun fetchFreshFromServer(): kotlin.Result<String> {
+            onProgress(
+                com.example.data.engine.DownloadProgressSnapshot(
+                    percent = 0f,
+                    etaSeconds = -1L,
+                    speedText = "Analisando link no servidor…",
+                ),
+            )
+            val res = remoteServerClient.analyze(
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                videoUrl = entity.url,
+                cookiesText = cookiesText,
+            )
+            res.onSuccess { rawJson ->
+                metadataInfoCache.put(url = entity.url, rawJson = rawJson, extractorArgs = null)
+            }
+            return res
+        }
+
+        while (true) {
+            val rawJson = cachedRawJson ?: fetchFreshFromServer().getOrElse { err ->
+                if (!networkMonitor.isConnected() || isStopped) {
+                    return kotlin.Result.failure(err)
+                }
+                // Server unreachable/sleeping/errored — fall back cleanly to local engine.
+                return runLocalFallback(processId, entity, outputDir, isYouTube, concurrentFragments, onProgress)
+            }
+
+            val plan = DirectStreamResolver.resolve(
+                rawJson = rawJson,
+                formatSelector = entity.formatSelector,
+                isAudioOnly = entity.isAudioOnly,
+            )
+
+            val directRes: kotlin.Result<File> = when (plan) {
+                is DirectStreamPlan.Single -> {
+                    val outExt = plan.target.ext.lowercase().ifBlank { if (entity.isAudioOnly) "m4a" else "mp4" }
+                    val targetFile = File(outputDir, "direct_${entity.id}.$outExt")
+                    directStreamDownloader.downloadToFile(
+                        target = plan.target,
+                        outputFile = targetFile,
+                        isCancelled = { isStopped },
+                        onByteProgress = { downloaded, total, speedBps, etaSec ->
+                            val pct = if (total > 0L) ((downloaded * 100f) / total).coerceIn(0f, 100f) else 0f
+                            val speedLabel = directStreamDownloader.formatSpeed(speedBps)
+                            onProgress(
+                                com.example.data.engine.DownloadProgressSnapshot(
+                                    percent = pct,
+                                    etaSeconds = etaSec,
+                                    speedText = if (speedLabel.isNotBlank()) "Direto • $speedLabel" else "Download direto…",
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total,
+                                ),
+                            )
+                        },
+                    )
+                }
+                is DirectStreamPlan.Muxed -> {
+                    val videoFile = File(outputDir, "direct_${entity.id}_v.${plan.video.ext}")
+                    val audioFile = File(outputDir, "direct_${entity.id}_a.${plan.audio.ext}")
+                    val mergedFile = File(outputDir, "direct_${entity.id}_merged.${plan.outputExt}")
+                    val videoExpected = plan.video.expectedBytes.coerceAtLeast(0L)
+                    val audioExpected = plan.audio.expectedBytes.coerceAtLeast(0L)
+                    val combinedExpected = (videoExpected + audioExpected).coerceAtLeast(0L)
+
+                    val videoAlreadyComplete = videoFile.exists() &&
+                        videoFile.length() > 0L &&
+                        !File(outputDir, "${videoFile.name}.part").exists()
+                    val videoRes = if (videoAlreadyComplete) {
+                        kotlin.Result.success(videoFile)
+                    } else {
+                        directStreamDownloader.downloadToFile(
+                            target = plan.video,
+                            outputFile = videoFile,
+                            isCancelled = { isStopped },
+                            onByteProgress = { downloaded, total, speedBps, etaSec ->
+                                val vTotal = total.coerceAtLeast(videoExpected)
+                                val overallTotal = if (combinedExpected > 0L) maxOf(combinedExpected, vTotal) else vTotal
+                                val pct = if (overallTotal > 0L) {
+                                    ((downloaded * 96f) / overallTotal).coerceIn(0f, 78f)
+                                } else {
+                                    0f
+                                }
+                                val speedLabel = directStreamDownloader.formatSpeed(speedBps)
+                                onProgress(
+                                    com.example.data.engine.DownloadProgressSnapshot(
+                                        percent = pct,
+                                        etaSeconds = etaSec,
+                                        speedText = if (speedLabel.isNotBlank()) "Vídeo • $speedLabel" else "Baixando vídeo…",
+                                        downloadedBytes = downloaded,
+                                        totalBytes = overallTotal,
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                    if (videoRes.isFailure) {
+                        videoRes
+                    } else {
+                        val vDoneBytes = videoFile.length()
+                        val audioRes = directStreamDownloader.downloadToFile(
+                            target = plan.audio,
+                            outputFile = audioFile,
+                            isCancelled = { isStopped },
+                            onByteProgress = { downloaded, total, speedBps, etaSec ->
+                                val grandTotal = vDoneBytes + total.coerceAtLeast(audioExpected)
+                                val grandDone = vDoneBytes + downloaded
+                                val pct = if (grandTotal > 0L) {
+                                    ((grandDone * 96f) / grandTotal).coerceIn(0f, 96f)
+                                } else {
+                                    80f
+                                }
+                                val speedLabel = directStreamDownloader.formatSpeed(speedBps)
+                                onProgress(
+                                    com.example.data.engine.DownloadProgressSnapshot(
+                                        percent = pct,
+                                        etaSeconds = etaSec,
+                                        speedText = if (speedLabel.isNotBlank()) "Áudio • $speedLabel" else "Baixando áudio…",
+                                        downloadedBytes = grandDone,
+                                        totalBytes = grandTotal,
+                                    ),
+                                )
+                            },
+                        )
+                        if (audioRes.isFailure) {
+                            audioRes
+                        } else {
+                            onProgress(
+                                com.example.data.engine.DownloadProgressSnapshot(
+                                    percent = 97f,
+                                    etaSeconds = -1L,
+                                    speedText = "Unindo vídeo e áudio (sem perder qualidade)…",
+                                    downloadedBytes = videoFile.length() + audioFile.length(),
+                                    totalBytes = videoFile.length() + audioFile.length(),
+                                ),
+                            )
+                            val remuxRes = youtubeDlEngine.remuxVideoAndAudio(videoFile, audioFile, mergedFile)
+                            if (remuxRes.isSuccess) {
+                                runCatching { videoFile.delete() }
+                                runCatching { audioFile.delete() }
+                                remuxRes
+                            } else {
+                                // Remux unavailable: prefer a combined direct stream if available (zero Python).
+                                runCatching { videoFile.delete() }
+                                runCatching { audioFile.delete() }
+                                val fallback = plan.combinedFallback
+                                if (fallback != null && !isStopped) {
+                                    val fbFile = File(outputDir, "direct_${entity.id}_fb.${fallback.ext}")
+                                    directStreamDownloader.downloadToFile(
+                                        target = fallback,
+                                        outputFile = fbFile,
+                                        isCancelled = { isStopped },
+                                        onByteProgress = { downloaded, total, speedBps, etaSec ->
+                                            val pct = if (total > 0L) ((downloaded * 100f) / total).coerceIn(0f, 100f) else 0f
+                                            val speedLabel = directStreamDownloader.formatSpeed(speedBps)
+                                            onProgress(
+                                                com.example.data.engine.DownloadProgressSnapshot(
+                                                    percent = pct,
+                                                    etaSeconds = etaSec,
+                                                    speedText = if (speedLabel.isNotBlank()) "Direto • $speedLabel" else "Baixando stream direto…",
+                                                    downloadedBytes = downloaded,
+                                                    totalBytes = total,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                } else {
+                                    remuxRes
+                                }
+                            }
+                        }
+                    }
+                }
+                is DirectStreamPlan.Unsupported -> {
+                    kotlin.Result.failure(IllegalStateException(plan.reason))
+                }
+            }
+
+            if (directRes.isSuccess) return directRes
+
+            val err = directRes.exceptionOrNull()
+            if (isStopped || err is kotlinx.coroutines.CancellationException) {
+                return directRes
+            }
+            if (!networkMonitor.isConnected()) {
+                return directRes
+            }
+            if (err is HttpExpiredException && !refreshedOnce) {
+                refreshedOnce = true
+                metadataInfoCache.invalidate(entity.url)
+                cachedRawJson = null
+                continue
+            }
+            // Stream may be IP-locked to the server, HLS/DASH, or require yt-dlp — fall back cleanly.
+            return runLocalFallback(processId, entity, outputDir, isYouTube, concurrentFragments, onProgress)
+        }
+    }
+
+    private suspend fun runLocalFallback(
+        processId: String,
+        entity: com.example.data.local.entity.DownloadEntity,
+        outputDir: File,
+        isYouTube: Boolean,
+        concurrentFragments: Int,
+        onProgress: (com.example.data.engine.DownloadProgressSnapshot) -> Unit,
+    ): kotlin.Result<File> {
+        onProgress(
+            com.example.data.engine.DownloadProgressSnapshot(
+                percent = 0f,
+                etaSeconds = -1L,
+                speedText = "Alternando para motor interno…",
+            ),
+        )
+        return runLocalDownload(
+            processId = processId,
+            entity = entity,
+            outputDir = outputDir,
+            isYouTube = isYouTube,
+            concurrentFragments = concurrentFragments,
+            cachedInfo = null,
+            onProgress = onProgress,
+        )
+    }
+
+    private suspend fun runLocalDownload(
+        processId: String,
+        entity: com.example.data.local.entity.DownloadEntity,
+        outputDir: File,
+        isYouTube: Boolean,
+        concurrentFragments: Int,
+        cachedInfo: com.example.data.engine.CachedInfoEntry?,
+        onProgress: (com.example.data.engine.DownloadProgressSnapshot) -> Unit,
+    ): kotlin.Result<File> {
+        val initialAttempt = youtubeDlEngine.downloadMedia(
+            processId = processId,
+            url = entity.url,
+            outputDir = outputDir,
+            formatSelector = entity.formatSelector,
+            isAudioOnly = entity.isAudioOnly,
+            concurrentFragments = concurrentFragments,
+            extractorArgs = cachedInfo?.extractorArgs,
+            infoJsonFile = cachedInfo?.infoJsonFile,
+            useCookies = if (isYouTube) {
+                cachedInfo == null && youtubeDlEngine.lastWinningYouTubeUsesCookies()
+            } else {
+                true
+            },
+            forceIpv4 = false,
+            onProgress = onProgress,
+        )
+
+        if (initialAttempt.isFailure && !isStopped) {
+            val errMsg = initialAttempt.exceptionOrNull()?.message.orEmpty().lowercase()
+            val usedCache = cachedInfo != null
+            val isFfmpegIssue = "ffmpeg" in errMsg || "ffprobe" in errMsg ||
+                "postprocessing" in errMsg || "audio conversion" in errMsg
+
+            return when {
+                isFfmpegIssue -> {
+                    youtubeDlEngine.downloadMedia(
+                        processId = processId,
+                        url = entity.url,
+                        outputDir = outputDir,
+                        formatSelector = if (entity.isAudioOnly) "bestaudio[ext=m4a]/bestaudio/best" else "best[ext=mp4]/best",
+                        isAudioOnly = entity.isAudioOnly,
+                        concurrentFragments = concurrentFragments,
+                        allowFfmpegPostProcess = false,
+                        extractorArgs = cachedInfo?.extractorArgs,
+                        infoJsonFile = null,
+                        useCookies = !isYouTube,
+                        forceIpv4 = false,
+                        onProgress = onProgress,
+                    )
+                }
+                isYouTube && !youtubeDlEngine.isNonRetryableError(errMsg) -> {
+                    if (usedCache) {
+                        metadataInfoCache.invalidate(entity.url)
+                    }
+                    val chain = youtubeDlEngine.buildYouTubeAttemptChain(
+                        preferredExtractorArgs = cachedInfo?.extractorArgs,
+                    )
+                    var lastAttemptResult: kotlin.Result<File> = initialAttempt
+                    for (spec in chain) {
+                        if (isStopped) break
+                        val attemptRes = youtubeDlEngine.downloadMedia(
+                            processId = processId,
+                            url = entity.url,
+                            outputDir = outputDir,
+                            formatSelector = entity.formatSelector,
+                            isAudioOnly = entity.isAudioOnly,
+                            concurrentFragments = concurrentFragments,
+                            allowFfmpegPostProcess = youtubeDlEngine.isFfmpegReady(),
+                            extractorArgs = spec.extractorArgs,
+                            infoJsonFile = null,
+                            useCookies = spec.useCookies,
+                            forceIpv4 = spec.forceIpv4,
+                            onProgress = onProgress,
+                        )
+                        lastAttemptResult = attemptRes
+                        if (attemptRes.isSuccess) break
+                        if (youtubeDlEngine.isNonRetryableError(attemptRes.exceptionOrNull()?.message)) break
+                    }
+                    lastAttemptResult
+                }
+                usedCache -> {
+                    metadataInfoCache.invalidate(entity.url)
+                    youtubeDlEngine.downloadMedia(
+                        processId = processId,
+                        url = entity.url,
+                        outputDir = outputDir,
+                        formatSelector = entity.formatSelector,
+                        isAudioOnly = entity.isAudioOnly,
+                        concurrentFragments = concurrentFragments,
+                        allowFfmpegPostProcess = youtubeDlEngine.isFfmpegReady(),
+                        extractorArgs = cachedInfo?.extractorArgs,
+                        infoJsonFile = null,
+                        useCookies = !isYouTube,
+                        forceIpv4 = false,
+                        onProgress = onProgress,
+                    )
+                }
+                else -> initialAttempt
+            }
+        }
+        return initialAttempt
     }
 
     companion object {

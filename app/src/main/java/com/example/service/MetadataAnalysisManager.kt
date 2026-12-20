@@ -2,6 +2,7 @@ package com.example.service
 
 import android.app.ActivityManager
 import android.content.Context
+import com.example.data.engine.MetadataInfoCache
 import com.example.data.engine.RemoteServerClient
 import com.example.data.engine.YoutubeDlEngine
 import com.example.data.local.dao.AnalyzedVideoDao
@@ -87,6 +88,7 @@ class MetadataAnalysisManager @Inject constructor(
     private val analyzedVideoDao: AnalyzedVideoDao,
     private val youtubeDlEngine: YoutubeDlEngine,
     private val remoteServerClient: RemoteServerClient,
+    private val metadataInfoCache: MetadataInfoCache,
     private val preferencesRepository: UserPreferencesRepository,
     private val cookieStoreHelper: CookieStoreHelper,
 ) {
@@ -254,6 +256,13 @@ class MetadataAnalysisManager @Inject constructor(
                             val metadata = MetadataParser.parseJson(url, rawJson)
                             if (metadata.isDrmProtected) {
                                 throw IllegalStateException("Este vídeo possui proteção DRM e não pode ser baixado.")
+                            }
+                            if (!metadata.isPlaylist) {
+                                metadataInfoCache.put(
+                                    url = url,
+                                    rawJson = rawJson,
+                                    extractorArgs = null,
+                                )
                             }
                             metadata
                         }

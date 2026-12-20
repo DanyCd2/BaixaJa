@@ -206,7 +206,12 @@
     <!-- Remote Server (Render) -->
     <string name="remote_server_section_title">Servidor externo (Render)</string>
     <string name="remote_server_toggle_title">Usar servidor externo</string>
-    <string name="remote_server_toggle_desc">Analisa e processa na nuvem — bem mais leve no Redmi A5</string>
+    <string name="remote_server_toggle_desc">Tira o peso do yt-dlp do Redmi A5</string>
+    <string name="remote_server_mode_label">Modo de operação</string>
+    <string name="remote_server_mode_hybrid">Híbrido (rec.)</string>
+    <string name="remote_server_mode_full">Completo</string>
+    <string name="remote_server_mode_hybrid_desc">Render só analisa (poucos KB — economiza a cota de 5 GB/mês). O celular baixa o arquivo direto por HTTP com pausa/retomada.</string>
+    <string name="remote_server_mode_full_desc">Render analisa e baixa o vídeo antes de enviar ao celular (usa a cota mensal do Render).</string>
     <string name="remote_server_url_label">URL do servidor</string>
     <string name="remote_server_url_placeholder">https://seu-servidor.onrender.com</string>
     <string name="remote_server_apikey_label">API Key (opcional)</string>

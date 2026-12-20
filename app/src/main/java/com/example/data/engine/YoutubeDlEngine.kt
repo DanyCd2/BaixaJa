@@ -42,6 +42,8 @@ data class DownloadProgressSnapshot(
     val percent: Float,
     val etaSeconds: Long,
     val speedText: String,
+    val downloadedBytes: Long = -1L,
+    val totalBytes: Long = -1L,
 )
 
 data class YouTubeAttempt(
@@ -433,6 +435,61 @@ class YoutubeDlEngine @Inject constructor(
         }
         runCatching {
             YoutubeDL.getInstance().destroyProcessById(processId)
+        }
+    }
+
+    /**
+     * Lossless video+audio remux using the bundled native libffmpeg.so directly
+     * (zero Python, zero re-encoding). Returns failure cleanly if FFmpeg is unavailable
+     * so callers can fall back to a combined direct stream or full engine.
+     */
+    suspend fun remuxVideoAndAudio(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            FFmpeg.getInstance().init(context)
+            val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+            if (!ffmpegBin.exists()) {
+                error("FFmpeg nativo indisponível neste dispositivo.")
+            }
+            val ffmpegLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
+            val command = mutableListOf(
+                ffmpegBin.absolutePath,
+                "-hide_banner",
+                "-loglevel", "error",
+                "-y",
+                "-i", videoFile.absolutePath,
+                "-i", audioFile.absolutePath,
+                "-map", "0:v:0",
+                "-map", "1:a:0",
+                "-c", "copy",
+            )
+            if (outputFile.extension.equals("mp4", ignoreCase = true)) {
+                command.add("-movflags")
+                command.add("+faststart")
+            }
+            command.add(outputFile.absolutePath)
+
+            val pb = ProcessBuilder(command).redirectErrorStream(true)
+            val env = pb.environment()
+            val currentLd = env["LD_LIBRARY_PATH"].orEmpty()
+            env["LD_LIBRARY_PATH"] = buildString {
+                append(ffmpegLibDir.absolutePath)
+                if (currentLd.isNotBlank()) {
+                    append(":")
+                    append(currentLd)
+                }
+            }
+            val process = pb.start()
+            val errorOutput = process.inputStream.bufferedReader().use { it.readText() }
+            val exitCode = process.waitFor()
+            if (exitCode != 0 || !outputFile.exists() || outputFile.length() == 0L) {
+                runCatching { outputFile.delete() }
+                error("FFmpeg remux falhou (código $exitCode): ${errorOutput.take(240)}")
+            }
+            outputFile
         }
     }
 

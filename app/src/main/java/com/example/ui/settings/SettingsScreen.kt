@@ -62,6 +62,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import com.example.data.util.SafFolderHelper
 import com.example.domain.model.DownloadDestinationMode
+import com.example.domain.model.RemoteServerMode
 
 @Composable
 fun SettingsScreen(
@@ -81,6 +82,7 @@ fun SettingsScreen(
     onSetDestinationMode: (DownloadDestinationMode) -> Unit = {},
     onSetCustomFolder: (String, String) -> Unit = { _, _ -> },
     onSetUseRemoteServer: (Boolean) -> Unit = {},
+    onSetRemoteServerMode: (RemoteServerMode) -> Unit = {},
     onSaveAndTestRemoteServer: (String, String) -> Unit = { _, _ -> },
     onUpdateEngineClicked: () -> Unit,
     onRefreshStorage: () -> Unit,
@@ -360,6 +362,55 @@ fun SettingsScreen(
                         onCheckedChange = onSetUseRemoteServer,
                         testTag = "remote_server_switch",
                     )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.remote_server_mode_label),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilterChip(
+                                selected = preferences.remoteServerMode == RemoteServerMode.HYBRID,
+                                onClick = { onSetRemoteServerMode(RemoteServerMode.HYBRID) },
+                                label = {
+                                    Text(
+                                        text = stringResource(R.string.remote_server_mode_hybrid),
+                                        maxLines = 1,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("remote_mode_chip_hybrid"),
+                            )
+                            FilterChip(
+                                selected = preferences.remoteServerMode == RemoteServerMode.FULL_REMOTE,
+                                onClick = { onSetRemoteServerMode(RemoteServerMode.FULL_REMOTE) },
+                                label = {
+                                    Text(
+                                        text = stringResource(R.string.remote_server_mode_full),
+                                        maxLines = 1,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("remote_mode_chip_full"),
+                            )
+                        }
+                        Text(
+                            text = if (preferences.remoteServerMode == RemoteServerMode.HYBRID) {
+                                stringResource(R.string.remote_server_mode_hybrid_desc)
+                            } else {
+                                stringResource(R.string.remote_server_mode_full_desc)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
 
                     OutlinedTextField(
                         value = serverUrlInput,

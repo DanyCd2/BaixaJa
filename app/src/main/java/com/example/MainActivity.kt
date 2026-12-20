@@ -339,6 +339,7 @@ class MainActivity : ComponentActivity() {
                                 onSetDestinationMode = vm::setDownloadDestinationMode,
                                 onSetCustomFolder = vm::setCustomDownloadFolder,
                                 onSetUseRemoteServer = vm::setUseRemoteServer,
+                                onSetRemoteServerMode = vm::setRemoteServerMode,
                                 onSaveAndTestRemoteServer = vm::saveAndTestRemoteServer,
                                 onUpdateEngineClicked = vm::updateYoutubeDlNow,
                                 onRefreshStorage = vm::refreshStorage,

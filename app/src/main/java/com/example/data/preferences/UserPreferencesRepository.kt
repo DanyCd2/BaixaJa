@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.example.domain.model.DefaultQualityMode
 import com.example.domain.model.DownloadDestinationMode
+import com.example.domain.model.RemoteServerMode
 import com.example.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -33,6 +34,7 @@ data class UserPreferences(
     val useRemoteServer: Boolean = false,
     val remoteServerUrl: String = "",
     val remoteServerApiKey: String = "",
+    val remoteServerMode: RemoteServerMode = RemoteServerMode.HYBRID,
 )
 
 @Singleton
@@ -56,6 +58,7 @@ class UserPreferencesRepository @Inject constructor(
         val USE_REMOTE_SERVER = booleanPreferencesKey("use_remote_server")
         val REMOTE_SERVER_URL = stringPreferencesKey("remote_server_url")
         val REMOTE_SERVER_API_KEY = stringPreferencesKey("remote_server_api_key")
+        val REMOTE_SERVER_MODE = stringPreferencesKey("remote_server_mode")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data
@@ -90,6 +93,9 @@ class UserPreferencesRepository @Inject constructor(
                 useRemoteServer = prefs[Keys.USE_REMOTE_SERVER] ?: false,
                 remoteServerUrl = prefs[Keys.REMOTE_SERVER_URL] ?: "",
                 remoteServerApiKey = prefs[Keys.REMOTE_SERVER_API_KEY] ?: "",
+                remoteServerMode = prefs[Keys.REMOTE_SERVER_MODE]
+                    ?.let { runCatching { RemoteServerMode.valueOf(it) }.getOrNull() }
+                    ?: RemoteServerMode.HYBRID,
             )
         }
 
@@ -155,5 +161,9 @@ class UserPreferencesRepository @Inject constructor(
             it[Keys.REMOTE_SERVER_URL] = url.trim()
             it[Keys.REMOTE_SERVER_API_KEY] = apiKey.trim()
         }
+    }
+
+    suspend fun setRemoteServerMode(mode: RemoteServerMode) {
+        dataStore.edit { it[Keys.REMOTE_SERVER_MODE] = mode.name }
     }
 }

@@ -1,0 +1,159 @@
+package com.example
+
+import com.example.data.engine.DirectStreamPlan
+import com.example.data.engine.DirectStreamResolver
+import com.example.data.preferences.UserPreferences
+import com.example.domain.model.RemoteServerMode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class DirectStreamResolverTest {
+
+    private val sampleYouTubeJson = """
+        {
+          "title": "Demo Long Video",
+          "duration": 600,
+          "http_headers": {
+            "User-Agent": "CustomAgent/1.0",
+            "Accept-Encoding": "gzip, deflate"
+          },
+          "formats": [
+            {
+              "format_id": "18",
+              "url": "https://cdn.example.com/v360.mp4",
+              "ext": "mp4",
+              "protocol": "https",
+              "vcodec": "avc1",
+              "acodec": "mp4a.40.2",
+              "height": 360,
+              "filesize": 15000000,
+              "tbr": 200
+            },
+            {
+              "format_id": "137",
+              "url": "https://cdn.example.com/v1080.mp4",
+              "ext": "mp4",
+              "protocol": "https",
+              "vcodec": "avc1.640028",
+              "acodec": "none",
+              "height": 1080,
+              "filesize": 180000000,
+              "tbr": 2400,
+              "http_headers": {
+                "Referer": "https://www.youtube.com/"
+              }
+            },
+            {
+              "format_id": "140",
+              "url": "https://cdn.example.com/audio.m4a",
+              "ext": "m4a",
+              "protocol": "https",
+              "vcodec": "none",
+              "acodec": "mp4a.40.2",
+              "filesize": 9000000,
+              "abr": 128
+            },
+            {
+              "format_id": "251",
+              "url": "https://cdn.example.com/audio.webm",
+              "ext": "webm",
+              "protocol": "https",
+              "vcodec": "none",
+              "acodec": "opus",
+              "filesize": 11000000,
+              "abr": 160
+            },
+            {
+              "format_id": "999",
+              "url": "https://cdn.example.com/live/master.m3u8",
+              "ext": "mp4",
+              "protocol": "m3u8_native",
+              "vcodec": "avc1",
+              "acodec": "mp4a.40.2",
+              "height": 1080
+            }
+          ]
+        }
+    """.trimIndent()
+
+    @Test
+    fun `default remote server mode is hybrid`() {
+        assertEquals(RemoteServerMode.HYBRID, UserPreferences().remoteServerMode)
+    }
+
+    @Test
+    fun `combined selector resolves to single direct stream with headers`() {
+        val plan = DirectStreamResolver.resolve(sampleYouTubeJson, "18/best", isAudioOnly = false)
+        assertTrue(plan is DirectStreamPlan.Single)
+        val single = plan as DirectStreamPlan.Single
+        assertEquals("18", single.target.formatId)
+        assertEquals("https://cdn.example.com/v360.mp4", single.target.url)
+        assertEquals("CustomAgent/1.0", single.target.headers["User-Agent"])
+        assertEquals(null, single.target.headers["Accept-Encoding"])
+    }
+
+    @Test
+    fun `separate 1080p selector pairs with mp4-compatible m4a audio and keeps combined fallback`() {
+        val plan = DirectStreamResolver.resolve(sampleYouTubeJson, "137+bestaudio/best", isAudioOnly = false)
+        assertTrue(plan is DirectStreamPlan.Muxed)
+        val muxed = plan as DirectStreamPlan.Muxed
+        assertEquals("137", muxed.video.formatId)
+        assertEquals("140", muxed.audio.formatId)
+        assertEquals("mp4", muxed.outputExt)
+        assertEquals("https://www.youtube.com/", muxed.video.headers["Referer"])
+        assertEquals("CustomAgent/1.0", muxed.video.headers["User-Agent"])
+        assertNotNull(muxed.combinedFallback)
+        assertEquals("18", muxed.combinedFallback?.formatId)
+    }
+
+    @Test
+    fun `bestaudio selector resolves to single direct audio stream`() {
+        val plan = DirectStreamResolver.resolve(sampleYouTubeJson, "bestaudio/best", isAudioOnly = true)
+        assertTrue(plan is DirectStreamPlan.Single)
+        val single = plan as DirectStreamPlan.Single
+        assertEquals("140", single.target.formatId)
+        assertEquals("m4a", single.target.ext)
+    }
+
+    @Test
+    fun `bestvideo+bestaudio upgrades past 360p combined to 1080p muxed`() {
+        val plan = DirectStreamResolver.resolve(sampleYouTubeJson, "bestvideo+bestaudio/best", isAudioOnly = false)
+        assertTrue(plan is DirectStreamPlan.Muxed)
+        val muxed = plan as DirectStreamPlan.Muxed
+        assertEquals("137", muxed.video.formatId)
+        assertEquals("140", muxed.audio.formatId)
+    }
+
+    @Test
+    fun `worst selector picks smallest combined stream without needing FFmpeg`() {
+        val plan = DirectStreamResolver.resolve(sampleYouTubeJson, "worstvideo+worstaudio/worst", isAudioOnly = false)
+        assertTrue(plan is DirectStreamPlan.Single)
+        assertEquals("18", (plan as DirectStreamPlan.Single).target.formatId)
+    }
+
+    @Test
+    fun `hls m3u8 only json returns Unsupported for clean fallback`() {
+        val hlsOnlyJson = """
+            {
+              "formats": [
+                {
+                  "format_id": "hls-1080",
+                  "url": "https://cdn.example.com/playlist.m3u8",
+                  "ext": "mp4",
+                  "protocol": "m3u8_native",
+                  "vcodec": "avc1",
+                  "acodec": "mp4a.40.2",
+                  "height": 1080
+                }
+              ]
+            }
+        """.trimIndent()
+        val plan = DirectStreamResolver.resolve(hlsOnlyJson, "bestvideo+bestaudio/best", isAudioOnly = false)
+        assertTrue(plan is DirectStreamPlan.Unsupported)
+    }
+}

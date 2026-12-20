@@ -26,6 +26,11 @@ enum class DownloadDestinationMode(val displayLabel: String) {
     CUSTOM_FOLDER("Pasta personalizada"),
 }
 
+enum class RemoteServerMode {
+    HYBRID,
+    FULL_REMOTE,
+}
+
 enum class SupportedPlatform(val displayName: String) {
     INSTAGRAM("Instagram"),
     TIKTOK("TikTok"),
