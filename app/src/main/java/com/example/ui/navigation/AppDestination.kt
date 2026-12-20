@@ -6,9 +6,6 @@ import kotlinx.serialization.Serializable
 data object HomeRoute
 
 @Serializable
-data object SavedRoute
-
-@Serializable
 data object QueueRoute
 
 @Serializable

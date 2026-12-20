@@ -6,7 +6,6 @@ import com.example.data.engine.EngineState
 import com.example.data.engine.YoutubeDlEngine
 import com.example.data.local.dao.DownloadDao
 import com.example.data.preferences.UserPreferencesRepository
-import com.example.data.repository.SavedLinksRepository
 import com.example.data.util.ClipboardHelper
 import com.example.domain.model.ThemeMode
 import com.example.domain.util.LinkValidationFeedback
@@ -31,7 +30,6 @@ class PasteLinkViewModel @Inject constructor(
     private val clipboardHelper: ClipboardHelper,
     private val preferencesRepository: UserPreferencesRepository,
     private val youtubeDlEngine: YoutubeDlEngine,
-    private val savedLinksRepository: SavedLinksRepository,
     private val analysisManager: MetadataAnalysisManager,
     downloadDao: DownloadDao,
 ) : ViewModel() {
@@ -47,13 +45,6 @@ class PasteLinkViewModel @Inject constructor(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = ThemeMode.SYSTEM,
-        )
-
-    val savedLinksCount: StateFlow<Int> = savedLinksRepository.savedCountFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = 0,
         )
 
     val activeQueueCount: StateFlow<Int> = downloadDao.observeActiveCount()
@@ -158,19 +149,6 @@ class PasteLinkViewModel @Inject constructor(
                 ignoredLinesCount = 0,
                 validationFeedback = LinkValidationFeedback.empty(),
             )
-        }
-    }
-
-    fun onSaveMultipleToCollector(onSaved: () -> Unit) {
-        val urls = _uiState.value.detectedLinks.map { it.normalizedUrl }
-        if (urls.isEmpty()) return
-        viewModelScope.launch {
-            savedLinksRepository.saveLinks(urls, fetchMetadataAsync = true)
-            onClearInput()
-            _uiState.update {
-                it.copy(userMessage = "${urls.size} link(s) salvo(s) no Coletor")
-            }
-            onSaved()
         }
     }
 

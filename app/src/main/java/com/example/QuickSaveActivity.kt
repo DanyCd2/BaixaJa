@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,32 +34,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.lifecycleScope
-import com.example.data.repository.SavedLinksRepository
+import com.example.domain.util.LinkValidator
 import com.example.domain.util.UrlExtractor
+import com.example.service.MetadataAnalysisManager
 import com.example.ui.theme.BaixaJaTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * Janelinha flutuante (Dialog translucent) aberta via "Partilhar → Guardar no Coletor".
- * Permite salvar links do YouTube, TikTok, Instagram etc. sem sair do app de origem
- * e sem exigir a permissão burocrática SYSTEM_ALERT_WINDOW.
+ * Janelinha flutuante (Dialog translucent) aberta via menu Partilhar.
+ * Envia o(s) link(s) diretamente para análise em segundo plano sem sair do YouTube/TikTok/Instagram.
  */
 @AndroidEntryPoint
 class QuickSaveActivity : ComponentActivity() {
 
     @Inject
-    lateinit var savedLinksRepository: SavedLinksRepository
+    lateinit var analysisManager: MetadataAnalysisManager
 
-    private var saveState by mutableStateOf<QuickSaveState>(QuickSaveState.Saving)
+    private var quickState by mutableStateOf<QuickAnalyzeState>(QuickAnalyzeState.Starting)
 
-    sealed interface QuickSaveState {
-        data object Saving : QuickSaveState
-        data class Saved(val url: String, val platform: String) : QuickSaveState
-        data class Invalid(val message: String) : QuickSaveState
+    sealed interface QuickAnalyzeState {
+        data object Starting : QuickAnalyzeState
+        data class Queued(val url: String, val label: String) : QuickAnalyzeState
+        data class Invalid(val message: String) : QuickAnalyzeState
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,24 +69,22 @@ class QuickSaveActivity : ComponentActivity() {
             ""
         }
 
-        val extractedUrls = com.example.domain.util.LinkValidator.extractAllSavableUrls(sharedText)
+        val extractedUrls = LinkValidator.extractAllSavableUrls(sharedText)
         if (extractedUrls.isEmpty()) {
-            saveState = QuickSaveState.Invalid("Nenhum link válido encontrado para guardar.")
+            quickState = QuickAnalyzeState.Invalid("Nenhum link válido encontrado para analisar.")
         } else {
-            lifecycleScope.launch {
-                val res = savedLinksRepository.saveLinksDetailed(extractedUrls, fetchMetadataAsync = true)
-                val firstPlatform = UrlExtractor.extractFromText(extractedUrls.first())
-                    .links.firstOrNull()?.platform?.displayName ?: "Web"
-                val label = when {
-                    res.addedCount > 1 -> "${res.addedCount} links (total: ${res.totalSavedCount})"
-                    res.addedCount == 1 -> "$firstPlatform • total: ${res.totalSavedCount}"
-                    else -> "Já salvo • total: ${res.totalSavedCount}"
-                }
-                saveState = QuickSaveState.Saved(
-                    url = if (extractedUrls.size > 1) "${extractedUrls.size} links selecionados" else extractedUrls.first(),
-                    platform = label,
-                )
+            analysisManager.startBatchAnalysis(extractedUrls)
+            val firstPlatform = UrlExtractor.extractFromText(extractedUrls.first())
+                .links.firstOrNull()?.platform?.displayName ?: "Web"
+            val label = if (extractedUrls.size > 1) {
+                "${extractedUrls.size} links na fila"
+            } else {
+                firstPlatform
             }
+            quickState = QuickAnalyzeState.Queued(
+                url = if (extractedUrls.size > 1) "${extractedUrls.size} links selecionados" else extractedUrls.first(),
+                label = label,
+            )
         }
 
         setContent {
@@ -99,10 +95,10 @@ class QuickSaveActivity : ComponentActivity() {
                         .padding(24.dp),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
-                    val state = saveState
+                    val state = quickState
                     LaunchedEffect(state) {
-                        if (state is QuickSaveState.Saved) {
-                            delay(2_200L)
+                        if (state is QuickAnalyzeState.Queued) {
+                            delay(2_000L)
                             finish()
                         }
                     }
@@ -121,33 +117,33 @@ class QuickSaveActivity : ComponentActivity() {
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             when (state) {
-                                QuickSaveState.Saving -> {
+                                QuickAnalyzeState.Starting -> {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
                                         CircularProgressIndicator(modifier = Modifier.size(24.dp))
                                         Text(
-                                            text = "Guardando no Coletor BaixaJá…",
+                                            text = "Enviando para análise…",
                                             style = MaterialTheme.typography.titleMedium,
                                         )
                                     }
                                 }
 
-                                is QuickSaveState.Saved -> {
+                                is QuickAnalyzeState.Queued -> {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.BookmarkAdded,
+                                            imageVector = Icons.Rounded.AutoAwesome,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.secondary,
                                             modifier = Modifier.size(30.dp),
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "Salvo no Coletor (${state.platform})",
+                                                text = "Analisando em 2º plano (${state.label})",
                                                 style = MaterialTheme.typography.titleMedium,
                                             )
                                             Text(
@@ -173,7 +169,7 @@ class QuickSaveActivity : ComponentActivity() {
                                             onClick = {
                                                 startActivity(
                                                     Intent(this@QuickSaveActivity, MainActivity::class.java).apply {
-                                                        putExtra(EXTRA_OPEN_SAVED_TAB, true)
+                                                        putExtra(EXTRA_OPEN_ANALYSES, true)
                                                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                                                     },
                                                 )
@@ -181,12 +177,12 @@ class QuickSaveActivity : ComponentActivity() {
                                             },
                                             modifier = Modifier.heightIn(min = 48.dp),
                                         ) {
-                                            Text("Ver Salvos")
+                                            Text("Ver Análises")
                                         }
                                     }
                                 }
 
-                                is QuickSaveState.Invalid -> {
+                                is QuickAnalyzeState.Invalid -> {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -215,6 +211,7 @@ class QuickSaveActivity : ComponentActivity() {
     }
 
     companion object {
-        const val EXTRA_OPEN_SAVED_TAB = "extra_open_saved_tab"
+        const val EXTRA_OPEN_ANALYSES = "extra_open_analyses"
+        const val EXTRA_OPEN_URL_TO_ANALYZE = "extra_open_url_to_analyze"
     }
 }

@@ -119,14 +119,12 @@ class BaixaJaRobolectricTest {
                 engineState = EngineState.Ready("2026.12.01", true),
             ),
         )
-        val savedCountHolder = androidx.compose.runtime.mutableIntStateOf(0)
 
         composeTestRule.setContent {
             BaixaJaTheme(themeMode = ThemeMode.LIGHT) {
                 PasteLinkScreen(
                     uiState = stateHolder.value,
                     themeMode = ThemeMode.LIGHT,
-                    savedLinksCount = savedCountHolder.intValue,
                     onInputChanged = { text ->
                         val parsed = UrlExtractor.extractFromText(text)
                         stateHolder.value = stateHolder.value.copy(
@@ -141,8 +139,6 @@ class BaixaJaRobolectricTest {
                     onRemoveLink = {},
                     onClearInput = {},
                     onAnalyzeSingleUrl = { analyzedUrl = it },
-                    onSaveMultipleToCollector = {},
-                    onOpenSavedTab = {},
                     onToggleQuickTheme = {},
                     onUserMessageShown = {},
                 )
@@ -158,13 +154,12 @@ class BaixaJaRobolectricTest {
                 validationFeedback = com.example.domain.util.LinkValidator.validate(userYouTubeLink),
                 engineState = EngineState.Ready("2026.12.01", true),
             )
-            savedCountHolder.intValue = 2
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("analyze_video_button").assertIsEnabled()
         composeTestRule.onNodeWithTag("link_validation_banner").assertExists()
         composeTestRule.onNodeWithText("Link válido • YouTube").assertExists()
-        composeTestRule.onNodeWithTag("home_saved_shortcut").assertExists()
+        composeTestRule.onNodeWithTag("home_saved_shortcut").assertDoesNotExist()
         composeTestRule.onNodeWithTag("analyze_video_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         assertEquals(userYouTubeLink, analyzedUrl)
@@ -186,7 +181,6 @@ class BaixaJaRobolectricTest {
                         engineState = EngineState.Ready("2026.12.01", true),
                     ),
                     themeMode = ThemeMode.LIGHT,
-                    savedLinksCount = 0,
                     onInputChanged = {},
                     onPasteFromClipboard = {},
                     onUseSuggestedClipboard = {},
@@ -194,8 +188,6 @@ class BaixaJaRobolectricTest {
                     onRemoveLink = {},
                     onClearInput = {},
                     onAnalyzeSingleUrl = {},
-                    onSaveMultipleToCollector = {},
-                    onOpenSavedTab = {},
                     onToggleQuickTheme = {},
                     onUserMessageShown = {},
                     onApplySuggestedLinkFix = { fixClicked = true },
@@ -287,7 +279,6 @@ class BaixaJaRobolectricTest {
                         engineState = EngineState.Ready("2026.12.01", true),
                     ),
                     themeMode = ThemeMode.LIGHT,
-                    savedLinksCount = 0,
                     onInputChanged = {},
                     onPasteFromClipboard = {},
                     onUseSuggestedClipboard = {},
@@ -295,8 +286,6 @@ class BaixaJaRobolectricTest {
                     onRemoveLink = {},
                     onClearInput = {},
                     onAnalyzeSingleUrl = {},
-                    onSaveMultipleToCollector = {},
-                    onOpenSavedTab = {},
                     onToggleQuickTheme = {},
                     onUserMessageShown = {},
                     backgroundAnalyses = listOf(task1, task2),

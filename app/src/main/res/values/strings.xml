@@ -2,11 +2,10 @@
 <resources>
     <string name="app_name">BaixaJá</string>
     <string name="share_label_analyze">Analisar no BaixaJá</string>
-    <string name="share_label_quick_save">Guardar no Coletor</string>
+    <string name="share_label_quick_save">Analisar sem sair do app</string>
 
     <!-- Bottom Navigation -->
     <string name="tab_home">Início</string>
-    <string name="tab_saved">Salvos</string>
     <string name="tab_queue">Fila</string>
     <string name="tab_history">Histórico</string>
     <string name="tab_settings">Mais</string>
@@ -29,10 +28,8 @@
     <string name="supported_sites_title">Sites compatíveis via yt-dlp</string>
     <string name="notice_drm_title">Aviso sobre DRM e Telegram</string>
     <string name="notice_drm_body">Vídeos protegidos por DRM não podem ser baixados. No Telegram, apenas links públicos (t.me/canal/123) são compatíveis.</string>
-    <string name="saved_shortcut_title">Coletor Rápido: %1$d link(s) salvo(s)</string>
-    <string name="saved_shortcut_subtitle">Toque para ver com prévia e baixar todos</string>
     <string name="collector_tip_title">Janelinha rápida sem sair do YouTube</string>
-    <string name="collector_tip_body">No YouTube, TikTok ou Instagram, toque em Partilhar e escolha “Guardar no Coletor”. Uma mini janela salva o link sem fechar o app.</string>
+    <string name="collector_tip_body">No YouTube, TikTok ou Instagram, toque em Partilhar e escolha “Analisar sem sair do app”, ou use a Janelinha flutuante para analisar tudo em 2º plano.</string>
 
     <!-- Engine -->
     <string name="engine_status_label">Motor yt-dlp</string>
@@ -92,7 +89,7 @@
     <!-- Queue -->
     <string name="queue_title">Fila de downloads</string>
     <string name="queue_empty_title">Sua fila está vazia</string>
-    <string name="queue_empty_body">Cole um link ou use o Coletor Rápido para começar a baixar em segundo plano.</string>
+    <string name="queue_empty_body">Cole um link na tela inicial ou na Janelinha para analisar e baixar em segundo plano.</string>
     <string name="queue_pause">Pausar</string>
     <string name="queue_resume">Retomar</string>
     <string name="queue_status_queued">Na fila</string>
@@ -153,16 +150,16 @@
 
     <!-- Floating Janelinha Overlay -->
     <string name="floating_collector_title">Janelinha Flutuante</string>
-    <string name="floating_collector_desc">Bolha sobre o YouTube/TikTok para colar e salvar links sem trocar de app</string>
+    <string name="floating_collector_desc">Bolha sobre o YouTube/TikTok para colar e analisar links sem trocar de app</string>
     <string name="floating_collector_active">Ativa sobre outros apps</string>
     <string name="floating_collector_inactive">Desativada</string>
     <string name="floating_collector_enable">Ativar Janelinha</string>
     <string name="floating_collector_disable">Fechar Janelinha</string>
     <string name="floating_collector_perm_title">Permitir sobrepor a outros apps</string>
-    <string name="floating_collector_perm_body">Para mostrar a bolha flutuante enquanto você navega no YouTube ou TikTok, autorize a opção “Sobrepor a outros apps” para o BaixaJá.\n\nVocê também pode usar Partilhar → “Guardar no Coletor” sem essa permissão.</string>
+    <string name="floating_collector_perm_body">Para mostrar a bolha flutuante enquanto você navega no YouTube ou TikTok, autorize a opção “Sobrepor a outros apps” para o BaixaJá.\n\nVocê também pode usar Partilhar → “Analisar sem sair do app” sem essa permissão.</string>
     <string name="floating_collector_perm_action">Abrir ajustes</string>
     <string name="floating_collector_notif_title">Janelinha BaixaJá ativa</string>
-    <string name="floating_collector_notif_text">Toque na bolha flutuante para salvar links de vídeo</string>
+    <string name="floating_collector_notif_text">Toque na bolha flutuante para analisar links de vídeo</string>
     <string name="floating_collector_notif_stop">Fechar</string>
     <string name="floating_collector_fix_scheme">Corrigir</string>
 

@@ -16,12 +16,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
@@ -36,6 +34,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -69,14 +69,11 @@ import com.example.ui.navigation.HomeRoute
 import com.example.ui.navigation.MetadataRoute
 import com.example.ui.navigation.PlayerRoute
 import com.example.ui.navigation.QueueRoute
-import com.example.ui.navigation.SavedRoute
 import com.example.ui.navigation.SettingsRoute
 import com.example.ui.navigation.WhatsAppStatusRoute
 import com.example.ui.player.PlayerScreen
 import com.example.ui.queue.QueueScreen
 import com.example.ui.queue.QueueViewModel
-import com.example.ui.saved.SavedLinksScreen
-import com.example.ui.saved.SavedLinksViewModel
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.theme.BaixaJaTheme
@@ -96,19 +93,23 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var analysisManager: MetadataAnalysisManager
 
+    private sealed interface ExternalNavAction {
+        data object OpenAnalyses : ExternalNavAction
+        data class OpenMetadata(val url: String) : ExternalNavAction
+    }
+
+    private var pendingExternalNav by mutableStateOf<ExternalNavAction?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         queueManager.restorePendingDownloadsOnLaunch()
         analysisManager.recoverInterruptedOnLaunch()
-        handleIncomingShareIntent(intent)
-
-        val openSavedOnStart = intent?.getBooleanExtra(QuickSaveActivity.EXTRA_OPEN_SAVED_TAB, false) == true
+        handleIncomingIntent(intent)
 
         setContent {
             val themeMode by pasteLinkViewModel.themeMode.collectAsStateWithLifecycle()
             val pasteUiState by pasteLinkViewModel.uiState.collectAsStateWithLifecycle()
-            val savedCount by pasteLinkViewModel.savedLinksCount.collectAsStateWithLifecycle()
             val queueCount by pasteLinkViewModel.activeQueueCount.collectAsStateWithLifecycle()
             val backgroundAnalyses by pasteLinkViewModel.backgroundAnalyses.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
@@ -138,13 +139,20 @@ class MainActivity : ComponentActivity() {
                 val backStackEntry by navController.currentBackStackEntryAsState()
                 val dest = backStackEntry?.destination
 
-                LaunchedEffect(openSavedOnStart) {
-                    if (openSavedOnStart) {
-                        navController.navigate(SavedRoute) {
-                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
+                val navAction = pendingExternalNav
+                LaunchedEffect(navAction) {
+                    when (navAction) {
+                        is ExternalNavAction.OpenAnalyses -> {
+                            navController.navigate(AnalysesRoute) {
+                                launchSingleTop = true
+                            }
+                            pendingExternalNav = null
                         }
+                        is ExternalNavAction.OpenMetadata -> {
+                            navController.navigate(MetadataRoute(navAction.url))
+                            pendingExternalNav = null
+                        }
+                        null -> Unit
                     }
                 }
 
@@ -167,21 +175,6 @@ class MainActivity : ComponentActivity() {
                                     icon = { Icon(if (homeSel) Icons.Filled.Home else Icons.Outlined.Home, contentDescription = null) },
                                     label = { Text(stringResource(R.string.tab_home)) },
                                     modifier = Modifier.testTag("nav_home_tab"),
-                                )
-
-                                val savedSel = dest?.hasRoute<SavedRoute>() == true
-                                NavigationBarItem(
-                                    selected = savedSel,
-                                    onClick = { navigateTab(navController, SavedRoute) },
-                                    icon = {
-                                        BadgedBox(
-                                            badge = { if (savedCount > 0) Badge { Text("$savedCount") } },
-                                        ) {
-                                            Icon(if (savedSel) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder, contentDescription = null)
-                                        }
-                                    },
-                                    label = { Text(stringResource(R.string.tab_saved)) },
-                                    modifier = Modifier.testTag("nav_saved_tab"),
                                 )
 
                                 val queueSel = dest?.hasRoute<QueueRoute>() == true
@@ -232,7 +225,6 @@ class MainActivity : ComponentActivity() {
                             PasteLinkScreen(
                                 uiState = pasteUiState,
                                 themeMode = themeMode,
-                                savedLinksCount = savedCount,
                                 onInputChanged = pasteLinkViewModel::onInputChanged,
                                 onPasteFromClipboard = pasteLinkViewModel::onPasteFromClipboardClicked,
                                 onUseSuggestedClipboard = pasteLinkViewModel::onUseSuggestedClipboardLink,
@@ -242,12 +234,6 @@ class MainActivity : ComponentActivity() {
                                 onAnalyzeSingleUrl = { url ->
                                     navController.navigate(MetadataRoute(url))
                                 },
-                                onSaveMultipleToCollector = {
-                                    pasteLinkViewModel.onSaveMultipleToCollector {
-                                        navigateTab(navController, SavedRoute)
-                                    }
-                                },
-                                onOpenSavedTab = { navigateTab(navController, SavedRoute) },
                                 onToggleQuickTheme = pasteLinkViewModel::onToggleQuickTheme,
                                 onUserMessageShown = pasteLinkViewModel::onUserMessageShown,
                                 onApplySuggestedLinkFix = pasteLinkViewModel::onApplySuggestedLinkFix,
@@ -256,31 +242,6 @@ class MainActivity : ComponentActivity() {
                                 onOpenAnalysisTask = { task -> navController.navigate(MetadataRoute(task.url)) },
                                 onDismissAnalysisTask = pasteLinkViewModel::onDismissBackgroundAnalysis,
                                 onOpenAllAnalyses = { navController.navigate(AnalysesRoute) },
-                            )
-                        }
-
-                        composable<SavedRoute> {
-                            val vm: SavedLinksViewModel = hiltViewModel()
-                            val items by vm.savedLinks.collectAsStateWithLifecycle()
-                            val selected by vm.selectedIds.collectAsStateWithLifecycle()
-                            val feedback by vm.feedback.collectAsStateWithLifecycle()
-
-                            SavedLinksScreen(
-                                savedLinks = items,
-                                selectedIds = selected,
-                                feedback = feedback,
-                                onToggleSelection = vm::toggleSelection,
-                                onSelectAll = { vm.selectAll(items) },
-                                onClearSelection = vm::clearSelection,
-                                onAnalyzeLink = { url -> navController.navigate(MetadataRoute(url)) },
-                                onDownloadItems = { list ->
-                                    vm.downloadItems(list)
-                                    navigateTab(navController, QueueRoute)
-                                },
-                                onRefreshItem = vm::refreshMetadata,
-                                onRefreshAllMissing = vm::refreshAllMissing,
-                                onDeleteItem = vm::deleteItem,
-                                onFeedbackShown = vm::clearFeedback,
                             )
                         }
 
@@ -439,13 +400,24 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingShareIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleIncomingShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-            pasteLinkViewModel.onSharedTextReceived(sharedText)
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            if (!sharedText.isNullOrBlank()) {
+                pasteLinkViewModel.onSharedTextReceived(sharedText)
+            }
+        }
+        val urlToAnalyze = intent.getStringExtra(QuickSaveActivity.EXTRA_OPEN_URL_TO_ANALYZE)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        if (urlToAnalyze != null) {
+            pendingExternalNav = ExternalNavAction.OpenMetadata(urlToAnalyze)
+        } else if (intent.getBooleanExtra(QuickSaveActivity.EXTRA_OPEN_ANALYSES, false)) {
+            pendingExternalNav = ExternalNavAction.OpenAnalyses
         }
     }
 

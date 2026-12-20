@@ -36,8 +36,6 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.QuickSaveActivity
 import com.example.R
-import com.example.data.local.entity.SavedLinkEntity
-import com.example.data.repository.SavedLinksRepository
 import com.example.data.util.ClipboardHelper
 import com.example.domain.util.LinkValidator
 import com.example.domain.util.ValidationSeverity
@@ -57,7 +55,7 @@ import kotlin.math.abs
 class FloatingCollectorService : Service() {
 
     @Inject
-    lateinit var savedLinksRepository: SavedLinksRepository
+    lateinit var analysisManager: MetadataAnalysisManager
 
     @Inject
     lateinit var clipboardHelper: ClipboardHelper
@@ -71,14 +69,14 @@ class FloatingCollectorService : Service() {
     private var panelView: View? = null
     private var panelInput: EditText? = null
     private var panelStatus: TextView? = null
-    private var panelSavedListContainer: LinearLayout? = null
-    private var panelSavedListScroll: ScrollView? = null
-    private var panelOpenSavedBtn: Button? = null
+    private var panelListContainer: LinearLayout? = null
+    private var panelListScroll: ScrollView? = null
+    private var panelOpenAnalysesBtn: Button? = null
 
     private var isExpanded = false
     private var suppressTextWatcher = false
-    private var latestSavedLinks: List<SavedLinkEntity> = emptyList()
-    private val latestSavedCount: Int get() = latestSavedLinks.size
+    private var latestAnalyses: List<AnalysisTask> = emptyList()
+    private val latestAnalysesCount: Int get() = latestAnalyses.size
 
     override fun onCreate() {
         super.onCreate()
@@ -103,7 +101,7 @@ class FloatingCollectorService : Service() {
 
         if (bubbleView == null) {
             createAndShowBubble()
-            observeSavedCount()
+            observeAnalyses()
         }
 
         if (intent?.action == ACTION_EXPAND) {
@@ -161,7 +159,7 @@ class FloatingCollectorService : Service() {
             this,
             10,
             Intent(this, MainActivity::class.java).apply {
-                putExtra(QuickSaveActivity.EXTRA_OPEN_SAVED_TAB, true)
+                putExtra(QuickSaveActivity.EXTRA_OPEN_ANALYSES, true)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -185,38 +183,37 @@ class FloatingCollectorService : Service() {
             .build()
     }
 
-    private fun observeSavedCount() {
+    private fun observeAnalyses() {
         serviceScope.launch {
-            savedLinksRepository.savedLinksFlow.collect { links ->
-                latestSavedLinks = links
-                val count = links.size
+            analysisManager.analyses.collect { tasks ->
+                latestAnalyses = tasks
+                val count = tasks.size
                 badgeView?.let { badge ->
                     badge.text = if (count > 99) "99+" else count.toString()
                     badge.visibility = if (count > 0) View.VISIBLE else View.GONE
                 }
-                panelOpenSavedBtn?.text = if (count > 0) {
-                    "Abrir Salvos ($count)"
+                panelOpenAnalysesBtn?.text = if (count > 0) {
+                    "Abrir Análises ($count)"
                 } else {
-                    "Abrir Salvos"
+                    "Abrir Análises"
                 }
-                renderSavedLinksPreview()
+                renderAnalysesPreview()
             }
         }
     }
 
-    private fun renderSavedLinksPreview() {
-        val listContainer = panelSavedListContainer ?: return
-        val scroll = panelSavedListScroll ?: return
+    private fun renderAnalysesPreview() {
+        val listContainer = panelListContainer ?: return
+        val scroll = panelListScroll ?: return
         listContainer.removeAllViews()
 
-        if (latestSavedLinks.isEmpty()) {
+        if (latestAnalyses.isEmpty()) {
             scroll.visibility = View.GONE
             return
         }
 
         scroll.visibility = View.VISIBLE
-        val itemsToShow = latestSavedLinks.take(8)
-        itemsToShow.forEach { entity ->
+        latestAnalyses.take(8).forEach { task ->
             val rowBg = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(8).toFloat()
@@ -235,21 +232,40 @@ class FloatingCollectorService : Service() {
                 }
             }
 
+            val statusPrefix = when (task.status) {
+                is AnalysisStatus.Ready -> "✓"
+                is AnalysisStatus.Analyzing, is AnalysisStatus.Queued -> "⏳"
+                is AnalysisStatus.Paused -> "⏸"
+                is AnalysisStatus.Error -> "!"
+            }
+            val labelColor = when (task.status) {
+                is AnalysisStatus.Ready -> COLOR_SUCCESS
+                is AnalysisStatus.Error -> COLOR_ERROR
+                is AnalysisStatus.Paused -> COLOR_WARNING
+                else -> COLOR_TEXT_PRIMARY
+            }
+
             val labelText = TextView(this).apply {
-                val primary = entity.title.ifBlank {
-                    entity.url.removePrefix("https://").removePrefix("http://")
-                }
-                text = "${entity.platform} • $primary"
-                setTextColor(COLOR_TEXT_PRIMARY)
+                text = "$statusPrefix ${task.displayTitle}"
+                setTextColor(labelColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    startActivity(
+                        Intent(this@FloatingCollectorService, MainActivity::class.java).apply {
+                            putExtra(QuickSaveActivity.EXTRA_OPEN_URL_TO_ANALYZE, task.url)
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        },
+                    )
+                    hidePanel()
+                }
             }
 
             val deleteBtn = TextView(this).apply {
                 text = "×"
-                contentDescription = "Remover link salvo"
+                contentDescription = "Remover análise"
                 setTextColor(COLOR_TEXT_MUTED)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                 typeface = Typeface.DEFAULT_BOLD
@@ -257,9 +273,7 @@ class FloatingCollectorService : Service() {
                 minimumWidth = dp(28)
                 minimumHeight = dp(28)
                 setOnClickListener {
-                    serviceScope.launch {
-                        savedLinksRepository.deleteById(entity.id)
-                    }
+                    analysisManager.removeAnalysis(task.id)
                 }
             }
 
@@ -313,8 +327,8 @@ class FloatingCollectorService : Service() {
             gravity = Gravity.CENTER
             minWidth = dp(20)
             setPadding(dp(5), dp(1), dp(5), dp(1))
-            visibility = if (latestSavedCount > 0) View.VISIBLE else View.GONE
-            text = latestSavedCount.toString()
+            visibility = if (latestAnalysesCount > 0) View.VISIBLE else View.GONE
+            text = latestAnalysesCount.toString()
         }
         badgeView = badge
 
@@ -470,7 +484,7 @@ class FloatingCollectorService : Service() {
         }
 
         val input = EditText(this).apply {
-            hint = "Cole um ou vários links (um por linha)…"
+            hint = "Cole um ou vários links para analisar…"
             setHintTextColor(COLOR_TEXT_MUTED)
             setTextColor(COLOR_TEXT_PRIMARY)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -494,7 +508,7 @@ class FloatingCollectorService : Service() {
         root.addView(input)
 
         val statusText = TextView(this).apply {
-            text = "Dica: toque em Colar para capturar links copiados."
+            text = "Cole um link e toque em Analisar — sem sair do YouTube."
             setTextColor(COLOR_TEXT_MUTED)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             layoutParams = LinearLayout.LayoutParams(
@@ -549,19 +563,19 @@ class FloatingCollectorService : Service() {
             }
         }
 
-        val saveBtn = buildActionButton(
-            label = "Salvar link",
+        val analyzeBtn = buildActionButton(
+            label = "Analisar",
             bgColor = COLOR_CYAN,
             fgColor = COLOR_ON_CYAN,
         ).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(44), 1.3f).apply {
                 marginStart = dp(6)
             }
-            setOnClickListener { saveCurrentInputLink() }
+            setOnClickListener { analyzeCurrentInputLinks() }
         }
 
         actionsRow.addView(pasteBtn)
-        actionsRow.addView(saveBtn)
+        actionsRow.addView(analyzeBtn)
         root.addView(actionsRow)
 
         val listContainer = LinearLayout(this).apply {
@@ -577,13 +591,13 @@ class FloatingCollectorService : Service() {
             visibility = View.GONE
             addView(listContainer)
         }
-        panelSavedListContainer = listContainer
-        panelSavedListScroll = listScroll
+        panelListContainer = listContainer
+        panelListScroll = listScroll
         root.addView(listScroll)
-        renderSavedLinksPreview()
+        renderAnalysesPreview()
 
-        val openSavedBtn = buildActionButton(
-            label = if (latestSavedCount > 0) "Abrir Salvos ($latestSavedCount)" else "Abrir Salvos",
+        val openAnalysesBtn = buildActionButton(
+            label = if (latestAnalysesCount > 0) "Abrir Análises ($latestAnalysesCount)" else "Abrir Análises",
             bgColor = COLOR_INPUT_BG,
             fgColor = COLOR_CYAN,
         ).apply {
@@ -596,15 +610,15 @@ class FloatingCollectorService : Service() {
             setOnClickListener {
                 startActivity(
                     Intent(this@FloatingCollectorService, MainActivity::class.java).apply {
-                        putExtra(QuickSaveActivity.EXTRA_OPEN_SAVED_TAB, true)
+                        putExtra(QuickSaveActivity.EXTRA_OPEN_ANALYSES, true)
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                     },
                 )
                 hidePanel()
             }
         }
-        panelOpenSavedBtn = openSavedBtn
-        root.addView(openSavedBtn)
+        panelOpenAnalysesBtn = openAnalysesBtn
+        root.addView(openAnalysesBtn)
 
         val widthPx = (resources.displayMetrics.widthPixels - dp(36)).coerceAtMost(dp(330))
         val params = WindowManager.LayoutParams(
@@ -623,11 +637,11 @@ class FloatingCollectorService : Service() {
         runCatching { windowManager.addView(root, params) }
 
         val rawClip = clipboardHelper.readText().orEmpty()
-        val savedUrls = latestSavedLinks.map { it.url }.toSet()
-        val unsavedClipUrls = LinkValidator.extractAllSavableUrls(rawClip)
-            .filterNot { savedUrls.contains(it) }
-        if (unsavedClipUrls.isNotEmpty()) {
-            val prefill = unsavedClipUrls.joinToString("\n")
+        val trackedUrls = latestAnalyses.map { it.url }.toSet()
+        val freshClipUrls = LinkValidator.extractAllSavableUrls(rawClip)
+            .filterNot { trackedUrls.contains(it) }
+        if (freshClipUrls.isNotEmpty()) {
+            val prefill = freshClipUrls.joinToString("\n")
             input.setText(prefill)
             input.setSelection(prefill.length)
         }
@@ -639,7 +653,7 @@ class FloatingCollectorService : Service() {
         when (feedback.severity) {
             ValidationSeverity.EMPTY -> {
                 status.setTextColor(COLOR_TEXT_MUTED)
-                status.text = "Dica: toque em Colar para capturar links copiados."
+                status.text = "Cole um link e toque em Analisar — sem sair do YouTube."
             }
             ValidationSeverity.VALID -> {
                 status.setTextColor(COLOR_SUCCESS)
@@ -651,7 +665,7 @@ class FloatingCollectorService : Service() {
             }
             ValidationSeverity.MISSING_SCHEME -> {
                 status.setTextColor(COLOR_CYAN)
-                status.text = "Sem https:// — vamos completar automaticamente ao salvar."
+                status.text = "Sem https:// — vamos completar automaticamente."
             }
             ValidationSeverity.INVALID -> {
                 status.setTextColor(COLOR_ERROR)
@@ -660,7 +674,7 @@ class FloatingCollectorService : Service() {
         }
     }
 
-    private fun saveCurrentInputLink() {
+    private fun analyzeCurrentInputLinks() {
         val raw = panelInput?.text?.toString().orEmpty().trim()
         val status = panelStatus ?: return
         val urls = LinkValidator.extractAllSavableUrls(raw)
@@ -672,30 +686,22 @@ class FloatingCollectorService : Service() {
             return
         }
 
-        serviceScope.launch {
-            runCatching {
-                savedLinksRepository.saveLinksDetailed(urls, fetchMetadataAsync = true)
-            }.onSuccess { result ->
-                suppressTextWatcher = true
-                panelInput?.setText("")
-                suppressTextWatcher = false
+        runCatching {
+            analysisManager.startBatchAnalysis(urls)
+        }.onSuccess {
+            suppressTextWatcher = true
+            panelInput?.setText("")
+            suppressTextWatcher = false
 
-                val msg = when {
-                    result.addedCount > 1 ->
-                        "${result.addedCount} novos links salvos! (Total: ${result.totalSavedCount})"
-                    result.addedCount == 1 && result.duplicateCount > 0 ->
-                        "1 novo salvo (${result.duplicateCount} já estava salvo) • Total: ${result.totalSavedCount}"
-                    result.addedCount == 1 ->
-                        "Link salvo! Total no Coletor: ${result.totalSavedCount}"
-                    else ->
-                        "Este link já está salvo no Coletor (Total: ${result.totalSavedCount})."
-                }
-                status.setTextColor(if (result.addedCount > 0) COLOR_SUCCESS else COLOR_WARNING)
-                status.text = msg
-            }.onFailure { err ->
-                status.setTextColor(COLOR_ERROR)
-                status.text = "Erro ao salvar: ${err.localizedMessage ?: "tente novamente"}"
+            status.setTextColor(COLOR_SUCCESS)
+            status.text = if (urls.size > 1) {
+                "${urls.size} links enviados para análise em segundo plano!"
+            } else {
+                "Enviado para análise! Toque em Abrir Análises quando quiser baixar."
             }
+        }.onFailure { err ->
+            status.setTextColor(COLOR_ERROR)
+            status.text = "Erro ao iniciar análise: ${err.localizedMessage ?: "tente novamente"}"
         }
     }
 
@@ -704,9 +710,9 @@ class FloatingCollectorService : Service() {
         panelView = null
         panelInput = null
         panelStatus = null
-        panelSavedListContainer = null
-        panelSavedListScroll = null
-        panelOpenSavedBtn = null
+        panelListContainer = null
+        panelListScroll = null
+        panelOpenAnalysesBtn = null
         isExpanded = false
         bubbleView?.visibility = View.VISIBLE
     }

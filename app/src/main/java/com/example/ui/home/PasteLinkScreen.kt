@@ -29,8 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.outlined.BookmarkAdded
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -89,7 +87,6 @@ import com.example.ui.components.iconVector
 fun PasteLinkScreen(
     uiState: PasteLinkUiState,
     themeMode: ThemeMode,
-    savedLinksCount: Int,
     onInputChanged: (String) -> Unit,
     onPasteFromClipboard: () -> Unit,
     onUseSuggestedClipboard: () -> Unit,
@@ -97,8 +94,6 @@ fun PasteLinkScreen(
     onRemoveLink: (String) -> Unit,
     onClearInput: () -> Unit,
     onAnalyzeSingleUrl: (String) -> Unit,
-    onSaveMultipleToCollector: () -> Unit,
-    onOpenSavedTab: () -> Unit,
     onToggleQuickTheme: (Boolean) -> Unit,
     onUserMessageShown: () -> Unit,
     modifier: Modifier = Modifier,
@@ -170,51 +165,6 @@ fun PasteLinkScreen(
                 }
             }
 
-            if (savedLinksCount > 0) {
-                item {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onOpenSavedTab)
-                            .testTag("home_saved_shortcut"),
-                        shape = MaterialTheme.shapes.large,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.BookmarkAdded,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.saved_shortcut_title, savedLinksCount),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                                Text(
-                                    text = stringResource(R.string.saved_shortcut_subtitle),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                    }
-                }
-            }
-
             item {
                 AnimatedVisibility(
                     visible = uiState.clipboardSuggestedUrl != null,
@@ -271,7 +221,7 @@ fun PasteLinkScreen(
                         if (links.size == 1) {
                             onAnalyzeSingleUrl(links.first().normalizedUrl)
                         } else if (links.size > 1) {
-                            onSaveMultipleToCollector()
+                            onAnalyzeAllParallel()
                         }
                     },
                 )
@@ -574,26 +524,6 @@ private fun LinkInputComposerCard(
                     Spacer(modifier = Modifier.size(8.dp))
                     Text(
                         text = stringResource(R.string.btn_analyze_all_parallel, detectedCount),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-
-                FilledTonalButton(
-                    onClick = onPrimaryAction,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("analyze_video_button"),
-                    shape = MaterialTheme.shapes.medium,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.BookmarkAdded,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text(
-                        text = stringResource(R.string.btn_analyze_multiple, detectedCount),
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
