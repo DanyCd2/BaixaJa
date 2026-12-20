@@ -7,6 +7,7 @@ import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.example.data.engine.YoutubeDlEngine
@@ -166,12 +167,15 @@ class DownloadQueueManager @Inject constructor(
     }
 
     private fun scheduleWorker(downloadId: Long, wifiOnly: Boolean) {
+        DownloadKeepAliveService.startSafely(context)
+
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
             .build()
 
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setConstraints(constraints)
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setInputData(workDataOf(DownloadWorkConstants.KEY_DOWNLOAD_ID to downloadId))
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
             .addTag(DownloadWorkConstants.TAG_DOWNLOAD_WORK)

@@ -156,4 +156,87 @@ class DirectStreamResolverTest {
         val plan = DirectStreamResolver.resolve(hlsOnlyJson, "bestvideo+bestaudio/best", isAudioOnly = false)
         assertTrue(plan is DirectStreamPlan.Unsupported)
     }
+
+    @Test
+    fun `bestvideo+bestaudio returns Unsupported instead of 360p when higher quality is HLS`() {
+        val mixedJson = """
+            {
+              "formats": [
+                {
+                  "format_id": "18",
+                  "url": "https://cdn.example.com/v360.mp4",
+                  "ext": "mp4",
+                  "protocol": "https",
+                  "vcodec": "avc1",
+                  "acodec": "mp4a.40.2",
+                  "height": 360
+                },
+                {
+                  "format_id": "96",
+                  "url": "https://cdn.example.com/1080.m3u8",
+                  "ext": "mp4",
+                  "protocol": "m3u8_native",
+                  "vcodec": "avc1",
+                  "acodec": "mp4a.40.2",
+                  "height": 1080
+                }
+              ]
+            }
+        """.trimIndent()
+        val bestPlan = DirectStreamResolver.resolve(mixedJson, "bestvideo+bestaudio/best", isAudioOnly = false)
+        assertTrue(bestPlan is DirectStreamPlan.Unsupported)
+
+        val explicitPlan = DirectStreamResolver.resolve(mixedJson, "96/best", isAudioOnly = false)
+        assertTrue(explicitPlan is DirectStreamPlan.Unsupported)
+    }
+
+    @Test
+    fun `explicit video-only selector without direct audio returns Unsupported instead of 360p`() {
+        val noAudioJson = """
+            {
+              "formats": [
+                {
+                  "format_id": "18",
+                  "url": "https://cdn.example.com/v360.mp4",
+                  "ext": "mp4",
+                  "protocol": "https",
+                  "vcodec": "avc1",
+                  "acodec": "mp4a.40.2",
+                  "height": 360
+                },
+                {
+                  "format_id": "137",
+                  "url": "https://cdn.example.com/v1080.mp4",
+                  "ext": "mp4",
+                  "protocol": "https",
+                  "vcodec": "avc1",
+                  "acodec": "none",
+                  "height": 1080
+                }
+              ]
+            }
+        """.trimIndent()
+        val plan = DirectStreamResolver.resolve(noAudioJson, "137+bestaudio/best", isAudioOnly = false)
+        assertTrue(plan is DirectStreamPlan.Unsupported)
+    }
+
+    @Test
+    fun `innertube HLS master playlist parser extracts 360p 720p and 1080p options`() {
+        val manifest = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Default",URI="https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/140/index.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=600000,RESOLUTION=640x360,FRAME-RATE=30,CODECS="avc1.4d401e",AUDIO="aud"
+            https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/134/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720,FRAME-RATE=30,CODECS="avc1.4d401f",AUDIO="aud"
+            https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/136/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080,FRAME-RATE=60,CODECS="avc1.64002a",AUDIO="aud"
+            https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/299/index.m3u8
+        """.trimIndent()
+
+        val fallback = com.example.data.engine.YouTubeInnertubeFallback()
+        val formats = fallback.parseHlsMasterPlaylist(manifest, "TestAgent/1.0")
+        val heights = formats.mapNotNull { it.optInt("height", 0).takeIf { h -> h > 0 } }
+        assertTrue(heights.containsAll(listOf(360, 720, 1080)))
+        assertTrue(formats.any { it.optString("format_id") == "140" && it.optString("vcodec") == "none" })
+    }
 }

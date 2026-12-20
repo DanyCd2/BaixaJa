@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.PermMedia
+import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
@@ -56,7 +57,10 @@ import com.example.domain.model.ThemeMode
 import com.example.domain.util.Formatters
 import kotlin.math.roundToInt
 
+import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
@@ -342,6 +346,83 @@ fun SettingsScreen(
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("dest_chip_custom"),
+                            )
+                        }
+                    }
+
+                    val ignoringBatteryOpt = remember(context) {
+                        runCatching {
+                            val pm = context.getSystemService(PowerManager::class.java)
+                            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                        }.getOrDefault(false)
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val opened = runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                        },
+                                    )
+                                    true
+                                }.getOrDefault(false)
+                                if (!opened) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.parse("package:${context.packageName}"),
+                                            ).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK },
+                                        )
+                                    }
+                                }
+                            }
+                            .testTag("battery_optimization_card"),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.BatteryChargingFull,
+                                contentDescription = null,
+                                tint = if (ignoringBatteryOpt) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_battery_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    text = if (ignoringBatteryOpt) {
+                                        stringResource(R.string.settings_battery_unrestricted)
+                                    } else {
+                                        stringResource(R.string.settings_battery_restricted)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (ignoringBatteryOpt) {
+                                        MaterialTheme.colorScheme.secondary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }

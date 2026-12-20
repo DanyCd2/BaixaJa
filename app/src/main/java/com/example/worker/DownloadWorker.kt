@@ -6,7 +6,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
@@ -151,6 +153,27 @@ class DownloadWorker @AssistedInject constructor(
             }
         }
 
+        val wakeLock = runCatching {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BaixaJa:WorkerLock_$downloadId")?.apply {
+                setReferenceCounted(false)
+                acquire(60L * 60L * 1000L)
+            }
+        }.getOrNull()
+        val wifiLock = runCatching {
+            val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wm?.createWifiLock(mode, "BaixaJa:WorkerWifi_$downloadId")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+
         val isYt = youtubeDlEngine.isYouTubeUrl(entity.url)
         val useHybrid = remoteBaseUrl != null && prefs.remoteServerMode == RemoteServerMode.HYBRID
         val downloadResult: kotlin.Result<File> = try {
@@ -187,6 +210,8 @@ class DownloadWorker @AssistedInject constructor(
             }
         } finally {
             dbScope.cancel()
+            runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+            runCatching { if (wifiLock?.isHeld == true) wifiLock.release() }
         }
 
         if (isStopped) {
@@ -303,6 +328,18 @@ class DownloadWorker @AssistedInject constructor(
 
     @Volatile
     private var lastDbProgress: com.example.data.engine.DownloadProgressSnapshot? = null
+
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val downloadId = inputData.getLong(DownloadWorkConstants.KEY_DOWNLOAD_ID, -1L)
+            .coerceAtLeast(1L)
+        return createForegroundInfo(
+            notifId = notificationIdFor(downloadId),
+            downloadId = downloadId,
+            title = "Baixando vídeo…",
+            progress = 0,
+            detail = "Em segundo plano",
+        )
+    }
 
     private fun createForegroundInfo(
         notifId: Int,
@@ -690,11 +727,12 @@ class DownloadWorker @AssistedInject constructor(
                                 runCatching { audioFile.delete() }
                                 remuxRes
                             } else {
-                                // Remux unavailable: prefer a combined direct stream if available (zero Python).
+                                // Remux failed (never silently downgrade HD to 360p combinedFallback):
+                                // clean temp parts and let Hybrid fall through cleanly to yt-dlp local merge.
                                 runCatching { videoFile.delete() }
                                 runCatching { audioFile.delete() }
                                 val fallback = plan.combinedFallback
-                                if (fallback != null && !isStopped) {
+                                if (fallback != null && fallback.height >= plan.video.height && !isStopped) {
                                     val fbFile = File(outputDir, "direct_${entity.id}_fb.${fallback.ext}")
                                     directStreamDownloader.downloadToFile(
                                         target = fallback,
@@ -788,10 +826,13 @@ class DownloadWorker @AssistedInject constructor(
             formatSelector = entity.formatSelector,
             isAudioOnly = entity.isAudioOnly,
             concurrentFragments = concurrentFragments,
+            allowFfmpegPostProcess = null,
             extractorArgs = cachedInfo?.extractorArgs,
             infoJsonFile = cachedInfo?.infoJsonFile,
             useCookies = if (isYouTube) {
-                cachedInfo == null && youtubeDlEngine.lastWinningYouTubeUsesCookies()
+                cachedInfo == null &&
+                    youtubeDlEngine.hasSavedCookies() &&
+                    youtubeDlEngine.lastWinningYouTubeUsesCookies()
             } else {
                 true
             },
@@ -807,20 +848,44 @@ class DownloadWorker @AssistedInject constructor(
 
             return when {
                 isFfmpegIssue -> {
-                    youtubeDlEngine.downloadMedia(
-                        processId = processId,
-                        url = entity.url,
-                        outputDir = outputDir,
-                        formatSelector = if (entity.isAudioOnly) "bestaudio[ext=m4a]/bestaudio/best" else "best[ext=mp4]/best",
-                        isAudioOnly = entity.isAudioOnly,
-                        concurrentFragments = concurrentFragments,
-                        allowFfmpegPostProcess = false,
-                        extractorArgs = cachedInfo?.extractorArgs,
-                        infoJsonFile = null,
-                        useCookies = !isYouTube,
-                        forceIpv4 = false,
-                        onProgress = onProgress,
-                    )
+                    // First retry preserving the exact HD format into MKV (handles VP9/AV1+Opus merges).
+                    val mkvRetry = if (!entity.isAudioOnly && youtubeDlEngine.isFfmpegReady()) {
+                        youtubeDlEngine.downloadMedia(
+                            processId = processId,
+                            url = entity.url,
+                            outputDir = outputDir,
+                            formatSelector = entity.formatSelector,
+                            isAudioOnly = false,
+                            concurrentFragments = concurrentFragments,
+                            allowFfmpegPostProcess = true,
+                            extractorArgs = cachedInfo?.extractorArgs,
+                            infoJsonFile = null,
+                            useCookies = !isYouTube || youtubeDlEngine.lastWinningYouTubeUsesCookies(),
+                            forceIpv4 = false,
+                            mergeOutputFormat = "mkv",
+                            onProgress = onProgress,
+                        )
+                    } else {
+                        null
+                    }
+                    if (mkvRetry != null && mkvRetry.isSuccess) {
+                        mkvRetry
+                    } else {
+                        youtubeDlEngine.downloadMedia(
+                            processId = processId,
+                            url = entity.url,
+                            outputDir = outputDir,
+                            formatSelector = if (entity.isAudioOnly) "bestaudio[ext=m4a]/bestaudio/best" else "best[ext=mp4]/best",
+                            isAudioOnly = entity.isAudioOnly,
+                            concurrentFragments = concurrentFragments,
+                            allowFfmpegPostProcess = false,
+                            extractorArgs = cachedInfo?.extractorArgs,
+                            infoJsonFile = null,
+                            useCookies = !isYouTube,
+                            forceIpv4 = false,
+                            onProgress = onProgress,
+                        )
+                    }
                 }
                 isYouTube && !youtubeDlEngine.isNonRetryableError(errMsg) -> {
                     if (usedCache) {
@@ -839,7 +904,7 @@ class DownloadWorker @AssistedInject constructor(
                             formatSelector = entity.formatSelector,
                             isAudioOnly = entity.isAudioOnly,
                             concurrentFragments = concurrentFragments,
-                            allowFfmpegPostProcess = youtubeDlEngine.isFfmpegReady(),
+                            allowFfmpegPostProcess = null,
                             extractorArgs = spec.extractorArgs,
                             infoJsonFile = null,
                             useCookies = spec.useCookies,
@@ -861,7 +926,7 @@ class DownloadWorker @AssistedInject constructor(
                         formatSelector = entity.formatSelector,
                         isAudioOnly = entity.isAudioOnly,
                         concurrentFragments = concurrentFragments,
-                        allowFfmpegPostProcess = youtubeDlEngine.isFfmpegReady(),
+                        allowFfmpegPostProcess = null,
                         extractorArgs = cachedInfo?.extractorArgs,
                         infoJsonFile = null,
                         useCookies = !isYouTube,

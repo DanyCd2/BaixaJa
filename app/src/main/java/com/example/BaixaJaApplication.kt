@@ -46,17 +46,16 @@ class BaixaJaApplication : Application(), Configuration.Provider {
             val prefs = preferencesRepository.preferencesFlow.first()
             val remoteBaseUrl = com.example.data.engine.RemoteServerClient.normalizeBaseUrl(prefs.remoteServerUrl)
             val remoteConfigured = prefs.useRemoteServer && remoteBaseUrl != null
-            if (!remoteConfigured) {
-                delay(1_200L)
-                youtubeDlEngine.initialize(autoUpdate = true)
-            } else {
-                if (prefs.remoteServerConnected && remoteBaseUrl != null) {
-                    // Lightweight wake-up ping so Render's free container starts waking before the user pastes a link.
+            if (remoteConfigured && prefs.remoteServerConnected && remoteBaseUrl != null) {
+                launch {
+                    // Lightweight wake-up ping in parallel so Render starts waking without blocking FFmpeg/yt-dlp init.
                     remoteServerClient.checkHealth(remoteBaseUrl, prefs.remoteServerApiKey)
                 }
-                delay(3_000L)
-                youtubeDlEngine.initialize(autoUpdate = true)
             }
+            delay(600L)
+            youtubeDlEngine.initialize(autoUpdate = false)
+            delay(2_500L)
+            youtubeDlEngine.updateYoutubeDl()
         }
     }
 

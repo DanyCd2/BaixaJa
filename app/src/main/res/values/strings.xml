@@ -224,4 +224,12 @@
     <string name="notification_channel_downloads_desc">Progresso, velocidade e controles dos downloads em segundo plano</string>
     <string name="notification_channel_collector">Janelinha flutuante</string>
     <string name="notification_channel_collector_desc">Mantém a bolha rápida do Coletor visível enquanto está ativada</string>
+    <string name="download_keepalive_title">Downloads em segundo plano</string>
+    <string name="download_keepalive_text_single">Mantendo download ativo mesmo fora do app</string>
+    <string name="download_keepalive_text_multi">Mantendo %1$d downloads ativos mesmo fora do app</string>
+
+    <!-- Background Battery Helper -->
+    <string name="settings_battery_title">Downloads em 2º plano (Bateria)</string>
+    <string name="settings_battery_unrestricted">Ativo • Sem restrições de bateria</string>
+    <string name="settings_battery_restricted">O sistema pode encerrar ao sair do app — toque para colocar “Sem restrições”</string>
 </resources>

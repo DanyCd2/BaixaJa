@@ -68,8 +68,19 @@ object DirectStreamResolver {
         val durationSec = root.optLong("duration", 0L).coerceAtLeast(0L)
 
         val directFormats = mutableListOf<DirectStreamTarget>()
+        var maxAnyVideoHeight = 0
         for (i in 0 until formatsArray.length()) {
             val obj = formatsArray.optJSONObject(i) ?: continue
+            val fmtExt = obj.optString("ext", "").trim().lowercase()
+            val fmtVcodec = obj.optString("vcodec", "none").trim()
+            val fmtH = if (obj.isNull("height")) 0 else obj.optInt("height", 0)
+            val isMediaVideo = fmtH > 0 &&
+                fmtExt !in NON_MEDIA_EXTS &&
+                !fmtVcodec.equals("none", ignoreCase = true) &&
+                !obj.optBoolean("has_drm", false)
+            if (isMediaVideo && fmtH > maxAnyVideoHeight) {
+                maxAnyVideoHeight = fmtH
+            }
             parseDirectTarget(obj, rootHeaders, durationSec)?.let { directFormats.add(it) }
         }
 
@@ -129,22 +140,26 @@ object DirectStreamResolver {
 
         if (selector.startsWith("bestvideo+bestaudio") || selector == "best") {
             val bestVideo = pickBestVideo(videoOnly)
-            if (bestCombined != null && (bestVideo == null || bestCombined.height >= bestVideo.height)) {
+            val bestMatchingAudio = bestVideo?.let { pickBestAudio(audioOnly, preferredVideoExt = it.ext) }
+            val bestDirectHeight = maxOf(
+                bestCombined?.height ?: 0,
+                if (bestVideo != null && bestMatchingAudio != null) bestVideo.height else 0,
+            )
+            if (maxAnyVideoHeight > bestDirectHeight) {
+                return DirectStreamPlan.Unsupported("Qualidade máxima (${maxAnyVideoHeight}p) requer HLS/DASH ou motor interno.")
+            }
+            if (bestCombined != null && (bestVideo == null || bestMatchingAudio == null || bestCombined.height >= bestVideo.height)) {
                 return DirectStreamPlan.Single(bestCombined)
             }
-            if (bestVideo != null) {
-                val matchingAudio = pickBestAudio(audioOnly, preferredVideoExt = bestVideo.ext)
-                if (matchingAudio != null) {
-                    return DirectStreamPlan.Muxed(
-                        video = bestVideo,
-                        audio = matchingAudio,
-                        outputExt = chooseOutputExt(bestVideo.ext, matchingAudio.ext),
-                        combinedFallback = bestCombined,
-                    )
-                }
+            if (bestVideo != null && bestMatchingAudio != null) {
+                return DirectStreamPlan.Muxed(
+                    video = bestVideo,
+                    audio = bestMatchingAudio,
+                    outputExt = chooseOutputExt(bestVideo.ext, bestMatchingAudio.ext),
+                    combinedFallback = bestCombined,
+                )
             }
-            return bestCombined?.let { DirectStreamPlan.Single(it) }
-                ?: DirectStreamPlan.Unsupported("Nenhum vídeo HTTP direto disponível.")
+            return DirectStreamPlan.Unsupported("Nenhum vídeo HTTP direto disponível.")
         }
 
         // Exact format id selectors produced by MetadataParser: "<id>+bestaudio/best" or "<id>/best"
@@ -163,14 +178,12 @@ object DirectStreamResolver {
                     combinedFallback = bestCombined,
                 )
             }
-            // If no direct audio exists, never save a silent video-only stream — fall back safely.
-            return bestCombined?.let { DirectStreamPlan.Single(it) }
-                ?: DirectStreamPlan.Unsupported("Áudio direto indisponível para combinar com este vídeo.")
+            // Never silently downgrade an explicit HD video selection to 360p combined fallback.
+            return DirectStreamPlan.Unsupported("Áudio direto indisponível para combinar com este vídeo.")
         }
 
-        // Format id wasn't direct (likely HLS/DASH); fall back to best direct combined if available.
-        return bestCombined?.let { DirectStreamPlan.Single(it) }
-            ?: DirectStreamPlan.Unsupported("Formato escolhido exige protocolo HLS/DASH.")
+        // Format id wasn't direct (likely HLS/DASH): hand off to yt-dlp instead of forcing 360p.
+        return DirectStreamPlan.Unsupported("Formato escolhido exige protocolo HLS/DASH.")
     }
 
     private fun parseDirectTarget(

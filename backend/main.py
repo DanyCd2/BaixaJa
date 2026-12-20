@@ -218,6 +218,24 @@ def _is_non_retryable(error_text: str) -> bool:
     )
 
 
+def _distinct_video_heights(raw_json_str: str) -> List[int]:
+    try:
+        obj = json.loads(raw_json_str)
+    except Exception:
+        return []
+    if obj.get("_type") == "playlist":
+        return []
+    heights = set()
+    for fmt in obj.get("formats") or []:
+        if not isinstance(fmt, dict):
+            continue
+        vcodec = str(fmt.get("vcodec") or "none").strip().lower()
+        h = fmt.get("height")
+        if vcodec not in ("", "none", "null") and isinstance(h, (int, float)) and int(h) > 0:
+            heights.add(int(h))
+    return sorted(heights)
+
+
 def _parse_eta_seconds(line: str) -> int:
     match = ETA_REGEX.search(line)
     if not match:
@@ -318,6 +336,7 @@ def analyze(req: AnalyzeRequest):
         )
 
         last_err = ""
+        best_degraded: Optional[Tuple[str, str]] = None
         # Keep total /analyze wall-clock below Render's ~100s HTTP proxy timeout so we return
         # a clean JSON error instead of an upstream 502 Bad Gateway.
         deadline = time.monotonic() + 75.0
@@ -342,6 +361,7 @@ def analyze(req: AnalyzeRequest):
                 "--dump-single-json",
                 "--skip-download",
                 "--no-warnings",
+                "--remote-components", "ejs:github",
                 "--socket-timeout", "10",
                 "--retries", "1",
                 "--extractor-retries", "1",
@@ -371,6 +391,12 @@ def analyze(req: AnalyzeRequest):
 
             raw_out = (proc.stdout or "").strip()
             if proc.returncode == 0 and raw_out:
+                if is_yt and not is_playlist:
+                    heights = _distinct_video_heights(raw_out)
+                    if len(heights) <= 1 and (max(heights) if heights else 0) <= 360:
+                        if best_degraded is None:
+                            best_degraded = (raw_out, extractor_args or "default")
+                        continue
                 try:
                     parsed = json.loads(raw_out)
                     is_pl_obj = parsed.get("_type") == "playlist"
@@ -383,6 +409,11 @@ def analyze(req: AnalyzeRequest):
             last_err = (proc.stderr or raw_out or "Falha ao analisar link.").strip()
             if _is_non_retryable(last_err):
                 break
+
+        if best_degraded is not None:
+            raw_out, used_client = best_degraded
+            _save_info_cache(url, raw_out, None if used_client == "default" else used_client)
+            return {"ok": True, "raw_json": raw_out, "client": used_client}
 
         raise HTTPException(status_code=502, detail=last_err[:500])
     finally:
@@ -439,6 +470,7 @@ def _run_download_job(job_id: str, req: DownloadRequest, url: str) -> None:
                 "--no-mtime",
                 "--no-playlist",
                 "--no-warnings",
+                "--remote-components", "ejs:github",
                 "--socket-timeout", "20",
                 "--retries", "3",
                 "--fragment-retries", "5",

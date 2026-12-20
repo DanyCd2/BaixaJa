@@ -82,6 +82,11 @@
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
 
+        <service
+            android:name=".service.DownloadKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Janelinha flutuante opcional (sobrepor a outros apps) -->
         <service
             android:name=".service.FloatingCollectorService"

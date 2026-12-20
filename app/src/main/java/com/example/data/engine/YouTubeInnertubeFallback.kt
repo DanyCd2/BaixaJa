@@ -26,15 +26,38 @@ class YouTubeInnertubeFallback @Inject constructor() {
     private val clientSpecs = listOf(
         InnertubeClientSpec(
             clientName = "ANDROID_VR",
-            clientVersion = "1.60.19",
+            clientVersion = "1.61.48",
             clientHeaderId = "28",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             extraContext = mapOf(
                 "deviceMake" to "Oculus",
                 "deviceModel" to "Quest 3",
                 "osName" to "Android",
                 "osVersion" to "12L",
                 "androidSdkVersion" to 32,
+            ),
+        ),
+        InnertubeClientSpec(
+            clientName = "ANDROID",
+            clientVersion = "20.10.38",
+            clientHeaderId = "3",
+            userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+            extraContext = mapOf(
+                "osName" to "Android",
+                "osVersion" to "14",
+                "androidSdkVersion" to 34,
+            ),
+        ),
+        InnertubeClientSpec(
+            clientName = "IOS",
+            clientVersion = "20.10.4",
+            clientHeaderId = "5",
+            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            extraContext = mapOf(
+                "deviceMake" to "Apple",
+                "deviceModel" to "iPhone16,2",
+                "osName" to "iPhone",
+                "osVersion" to "18.3.2.22D82",
             ),
         ),
         InnertubeClientSpec(
@@ -51,18 +74,6 @@ class YouTubeInnertubeFallback @Inject constructor() {
             userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
             includeThirdPartyEmbed = true,
         ),
-        InnertubeClientSpec(
-            clientName = "IOS",
-            clientVersion = "20.10.4",
-            clientHeaderId = "5",
-            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-            extraContext = mapOf(
-                "deviceMake" to "Apple",
-                "deviceModel" to "iPhone16,2",
-                "osName" to "iPhone",
-                "osVersion" to "18.3.2.22D82",
-            ),
-        ),
     )
 
     suspend fun fetchMetadataAndRawJson(url: String): Result<Pair<VideoMetadata, String>> =
@@ -75,11 +86,13 @@ class YouTubeInnertubeFallback @Inject constructor() {
                     android.webkit.CookieManager.getInstance().getCookie("https://www.youtube.com")
                 }.getOrNull()?.takeIf { it.isNotBlank() }
                 var lastReason = ""
+                var bestDegraded: Pair<VideoMetadata, String>? = null
+                var bestDegradedMaxHeight = -1
 
                 val attempts = buildList {
                     clientSpecs.forEach { add(it to null) }
                     if (!webViewCookie.isNullOrBlank()) {
-                        add(clientSpecs[1] to webViewCookie)
+                        add(clientSpecs[3] to webViewCookie)
                         add(clientSpecs[0] to webViewCookie)
                     }
                 }
@@ -93,14 +106,43 @@ class YouTubeInnertubeFallback @Inject constructor() {
                         continue
                     }
 
-                    val normalizedJson = buildYtDlpCompatibleJson(url, videoId, playerJson, spec.userAgent)
-                        ?: continue
+                    val hlsManifestUrl = playerJson.optJSONObject("streamingData")
+                        ?.optString("hlsManifestUrl", "")
+                        ?.trim()
+                        .orEmpty()
+                    val hlsFormats = if (hlsManifestUrl.startsWith("http")) {
+                        fetchHlsManifestFormats(hlsManifestUrl, spec.userAgent)
+                    } else {
+                        emptyList()
+                    }
+
+                    val normalizedJson = buildYtDlpCompatibleJson(
+                        requestedUrl = url,
+                        videoId = videoId,
+                        playerJson = playerJson,
+                        userAgent = spec.userAgent,
+                        extraHlsFormats = hlsFormats,
+                    ) ?: continue
                     val rawJson = normalizedJson.toString()
                     val metadata = MetadataParser.parseJson(url, rawJson)
+                    val videoOptions = metadata.formatOptions.filter { !it.isSpecialPreset && !it.isAudioOnly }
                     if (metadata.formatOptions.none { !it.isSpecialPreset }) {
                         continue
                     }
-                    return@runCatching metadata to rawJson
+
+                    val distinctHeights = videoOptions.map { it.height }.filter { it > 0 }.distinct()
+                    val maxHeight = distinctHeights.maxOrNull() ?: 0
+                    if (distinctHeights.size >= 2 || maxHeight > 360) {
+                        return@runCatching metadata to rawJson
+                    }
+                    if (maxHeight > bestDegradedMaxHeight) {
+                        bestDegradedMaxHeight = maxHeight
+                        bestDegraded = metadata to rawJson
+                    }
+                }
+
+                if (bestDegraded != null) {
+                    return@runCatching bestDegraded
                 }
 
                 error(lastReason.ifBlank { "O YouTube pediu verificação anti-robô neste vídeo." })
@@ -112,6 +154,7 @@ class YouTubeInnertubeFallback @Inject constructor() {
         videoId: String,
         playerJson: JSONObject,
         userAgent: String,
+        extraHlsFormats: List<JSONObject> = emptyList(),
     ): JSONObject? {
         val streamingData = playerJson.optJSONObject("streamingData") ?: return null
         val rawFormats = mutableListOf<JSONObject>()
@@ -178,6 +221,8 @@ class YouTubeInnertubeFallback @Inject constructor() {
             )
         }
 
+        extraHlsFormats.forEach { mappedFormats.put(it) }
+
         if (mappedFormats.length() == 0) return null
 
         val details = playerJson.optJSONObject("videoDetails") ?: JSONObject()
@@ -210,6 +255,105 @@ class YouTubeInnertubeFallback @Inject constructor() {
             put("thumbnail", bestThumb)
             put("formats", mappedFormats)
         }
+    }
+
+    private fun fetchHlsManifestFormats(manifestUrl: String, userAgent: String): List<JSONObject> {
+        return runCatching {
+            val conn = (URL(manifestUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8_000
+                readTimeout = 10_000
+                useCaches = false
+                setRequestProperty("User-Agent", userAgent)
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching emptyList()
+                val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                parseHlsMasterPlaylist(text, userAgent)
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    internal fun parseHlsMasterPlaylist(manifest: String, userAgent: String): List<JSONObject> {
+        val out = mutableListOf<JSONObject>()
+        val lines = manifest.lines()
+        var hasSeparateAudio = false
+        var audioUri: String? = null
+
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (trimmed.startsWith("#EXT-X-MEDIA:") && trimmed.contains("TYPE=AUDIO")) {
+                hasSeparateAudio = true
+                if (audioUri == null) {
+                    val uriMatch = Regex("""URI="([^"]+)"""").find(trimmed)
+                    audioUri = uriMatch?.groupValues?.getOrNull(1)
+                }
+            }
+        }
+
+        if (!audioUri.isNullOrBlank()) {
+            val itagMatch = Regex("""/itag/(\d+)/""").find(audioUri)
+            val audioId = itagMatch?.groupValues?.getOrNull(1) ?: "hls_audio"
+            out.add(
+                JSONObject().apply {
+                    put("format_id", audioId)
+                    put("ext", "m4a")
+                    put("protocol", "m3u8_native")
+                    put("vcodec", "none")
+                    put("acodec", "mp4a.40.2")
+                    put("abr", 128.0)
+                    put("tbr", 128.0)
+                    put("url", audioUri)
+                    put("http_headers", JSONObject().apply { put("User-Agent", userAgent) })
+                },
+            )
+        }
+
+        var idx = 0
+        while (idx < lines.size) {
+            val line = lines[idx].trim()
+            if (line.startsWith("#EXT-X-STREAM-INF:")) {
+                val streamUrl = lines.drop(idx + 1)
+                    .firstOrNull { it.isNotBlank() && !it.startsWith("#") }
+                    ?.trim()
+                if (!streamUrl.isNullOrBlank() && streamUrl.startsWith("http")) {
+                    val resMatch = Regex("""RESOLUTION=(\d+)x(\d+)""").find(line)
+                    val width = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    val height = resMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+                    val bw = Regex("""BANDWIDTH=(\d+)""").find(line)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                    val fps = Regex("""FRAME-RATE=([0-9.]+)""").find(line)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.toInt() ?: 0
+                    val codecsAttr = Regex("""CODECS="([^"]+)"""").find(line)?.groupValues?.getOrNull(1).orEmpty()
+                    val codecParts = codecsAttr.split(',').map { it.trim() }.filter { it.isNotBlank() }
+                    val vcodec = codecParts.firstOrNull { !it.startsWith("mp4a") } ?: if (height > 0) "avc1" else "none"
+                    val acodec = codecParts.firstOrNull { it.startsWith("mp4a") }
+                        ?: if (hasSeparateAudio) "none" else "mp4a.40.2"
+                    val itagMatch = Regex("""/itag/(\d+)/""").find(streamUrl)
+                    val formatId = itagMatch?.groupValues?.getOrNull(1) ?: "hls_${height}p_${idx}"
+
+                    if (height > 0) {
+                        out.add(
+                            JSONObject().apply {
+                                put("format_id", formatId)
+                                put("ext", "mp4")
+                                put("protocol", "m3u8_native")
+                                put("vcodec", vcodec)
+                                put("acodec", acodec)
+                                put("width", width)
+                                put("height", height)
+                                if (fps > 0) put("fps", fps)
+                                if (bw > 0L) put("tbr", bw / 1000.0)
+                                put("url", streamUrl)
+                                put("http_headers", JSONObject().apply { put("User-Agent", userAgent) })
+                            },
+                        )
+                    }
+                }
+            }
+            idx++
+        }
+        return out
     }
 
     private fun requestPlayer(

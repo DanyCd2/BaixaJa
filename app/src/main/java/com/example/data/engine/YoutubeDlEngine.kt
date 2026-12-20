@@ -231,6 +231,10 @@ class YoutubeDlEngine @Inject constructor(
 
         var lastError: Throwable? = null
         var sawBotCheck = false
+        var bestDegraded: Triple<VideoMetadata, String, String?>? = null
+        var bestDegradedMaxHeight = -1
+        val ytdlpCacheDir = File(context.cacheDir, "ytdlp").apply { if (!exists()) mkdirs() }
+
         for ((index, spec) in attemptChain.withIndex()) {
             if (isYt && index > 0) {
                 delay(350L)
@@ -240,6 +244,10 @@ class YoutubeDlEngine @Inject constructor(
                     addOption("--dump-single-json")
                     addOption("--skip-download")
                     addOption("--no-warnings")
+                    addOption("--cache-dir", ytdlpCacheDir.absolutePath)
+                    if (isYt) {
+                        addOption("--remote-components", "ejs:github")
+                    }
                     if (isPlaylistUrl) {
                         addOption("--flat-playlist")
                     } else {
@@ -302,20 +310,38 @@ class YoutubeDlEngine @Inject constructor(
                         "Este vídeo possui proteção DRM e não pode ser baixado.",
                     )
                 }
+                metadata to jsonOutput
+            }
+
+            if (attempt.isSuccess) {
+                val (metadata, rawJson) = attempt.getOrThrow()
+                if (isYt && !isPlaylistUrl) {
+                    val videoHeights = metadata.formatOptions
+                        .filter { !it.isSpecialPreset && !it.isAudioOnly }
+                        .map { it.height }
+                        .filter { it > 0 }
+                        .distinct()
+                    val maxH = videoHeights.maxOrNull() ?: 0
+                    if (videoHeights.size <= 1 && maxH <= 360) {
+                        if (maxH > bestDegradedMaxHeight) {
+                            bestDegradedMaxHeight = maxH
+                            bestDegraded = Triple(metadata, rawJson, spec.extractorArgs)
+                        }
+                        continue
+                    }
+                }
                 if (isYt) {
                     lastWinningYouTubeAttempt = spec
                 }
                 if (!metadata.isPlaylist) {
                     metadataInfoCache.put(
                         url = url,
-                        rawJson = jsonOutput,
+                        rawJson = rawJson,
                         extractorArgs = spec.extractorArgs,
                     )
                 }
-                metadata
+                return@withContext Result.success(metadata)
             }
-
-            attempt.onSuccess { return@withContext Result.success(it) }
             val err = attempt.exceptionOrNull()
             if (err is DrmProtectedException) {
                 return@withContext Result.failure(err)
@@ -334,20 +360,40 @@ class YoutubeDlEngine @Inject constructor(
             }
         }
 
-        if (isYt && !isPlaylistUrl && !isNonRetryableError(lastError?.message)) {
+        if (isYt && !isPlaylistUrl && (bestDegraded != null || !isNonRetryableError(lastError?.message))) {
             val fallbackRes = innertubeFallback.fetchMetadataAndRawJson(url)
             fallbackRes.onSuccess { (metadata, rawJson) ->
-                metadataInfoCache.put(
-                    url = url,
-                    rawJson = rawJson,
-                    extractorArgs = null,
-                )
-                return@withContext Result.success(metadata)
+                val fbHeights = metadata.formatOptions
+                    .filter { !it.isSpecialPreset && !it.isAudioOnly }
+                    .map { it.height }
+                    .filter { it > 0 }
+                    .distinct()
+                val fbMaxH = fbHeights.maxOrNull() ?: 0
+                if (bestDegraded == null || fbHeights.size > 1 || fbMaxH > bestDegradedMaxHeight) {
+                    metadataInfoCache.put(
+                        url = url,
+                        rawJson = rawJson,
+                        extractorArgs = null,
+                    )
+                    return@withContext Result.success(metadata)
+                }
             }
             val fbErr = fallbackRes.exceptionOrNull()?.message.orEmpty().lowercase()
             if ("not a bot" in fbErr || "sign in to confirm" in fbErr || "anti-robô" in fbErr) {
                 sawBotCheck = true
             }
+        }
+
+        if (bestDegraded != null) {
+            val (metadata, rawJson, extArgs) = bestDegraded
+            if (!metadata.isPlaylist) {
+                metadataInfoCache.put(
+                    url = url,
+                    rawJson = rawJson,
+                    extractorArgs = extArgs,
+                )
+            }
+            return@withContext Result.success(metadata)
         }
 
         val finalErrorText = if (sawBotCheck) {
@@ -370,11 +416,12 @@ class YoutubeDlEngine @Inject constructor(
         formatSelector: String,
         isAudioOnly: Boolean,
         concurrentFragments: Int,
-        allowFfmpegPostProcess: Boolean = isFfmpegReady(),
+        allowFfmpegPostProcess: Boolean? = null,
         extractorArgs: String? = null,
         infoJsonFile: File? = null,
         useCookies: Boolean = !isYouTubeUrl(url),
         forceIpv4: Boolean = false,
+        mergeOutputFormat: String = "mp4",
         onProgress: (DownloadProgressSnapshot) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         if (_engineState.value !is EngineState.Ready) {
@@ -386,8 +433,22 @@ class YoutubeDlEngine @Inject constructor(
             )
         }
 
+        val canUseFfmpeg = allowFfmpegPostProcess ?: run {
+            if (!isFfmpegReady()) {
+                val retryOk = runCatching { FFmpeg.getInstance().init(context) }.isSuccess
+                if (retryOk) {
+                    _engineState.value = EngineState.Ready(
+                        version = currentVersion(),
+                        ffmpegReady = true,
+                    )
+                }
+            }
+            isFfmpegReady()
+        }
+
         if (!outputDir.exists()) outputDir.mkdirs()
 
+        val ytdlpCacheDir = File(context.cacheDir, "ytdlp").apply { if (!exists()) mkdirs() }
         val useCachedInfo = infoJsonFile != null && infoJsonFile.exists() && infoJsonFile.length() > 0L
 
         runCatching {
@@ -402,6 +463,10 @@ class YoutubeDlEngine @Inject constructor(
                 addOption("--no-playlist")
                 addOption("--continue")
                 addOption("--no-warnings")
+                addOption("--cache-dir", ytdlpCacheDir.absolutePath)
+                if (!useCachedInfo && isYouTubeUrl(url)) {
+                    addOption("--remote-components", "ejs:github")
+                }
                 if (forceIpv4) {
                     addOption("--force-ipv4")
                 }
@@ -418,7 +483,7 @@ class YoutubeDlEngine @Inject constructor(
                 }
 
                 if (isAudioOnly) {
-                    if (allowFfmpegPostProcess) {
+                    if (canUseFfmpeg) {
                         addOption("-f", formatSelector.ifBlank { "bestaudio/best" })
                         addOption("-x")
                         addOption("--audio-format", "mp3")
@@ -427,9 +492,9 @@ class YoutubeDlEngine @Inject constructor(
                         addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
                     }
                 } else {
-                    if (allowFfmpegPostProcess) {
+                    if (canUseFfmpeg) {
                         addOption("-f", formatSelector.ifBlank { "bestvideo+bestaudio/best" })
-                        addOption("--merge-output-format", "mp4")
+                        addOption("--merge-output-format", mergeOutputFormat)
                     } else {
                         addOption("-f", "best[ext=mp4]/best")
                     }
@@ -482,48 +547,165 @@ class YoutubeDlEngine @Inject constructor(
         audioFile: File,
         outputFile: File,
     ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            FFmpeg.getInstance().init(context)
-            val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
-            if (!ffmpegBin.exists()) {
-                error("FFmpeg nativo indisponível neste dispositivo.")
-            }
-            val ffmpegLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
-            val command = mutableListOf(
-                ffmpegBin.absolutePath,
-                "-hide_banner",
-                "-loglevel", "error",
-                "-y",
-                "-i", videoFile.absolutePath,
-                "-i", audioFile.absolutePath,
-                "-map", "0:v:0",
-                "-map", "1:a:0",
-                "-c", "copy",
-            )
-            if (outputFile.extension.equals("mp4", ignoreCase = true)) {
-                command.add("-movflags")
-                command.add("+faststart")
-            }
-            command.add(outputFile.absolutePath)
+        val ffmpegAttempt = runFfmpegRemux(videoFile, audioFile, outputFile)
+        if (ffmpegAttempt.isSuccess) return@withContext ffmpegAttempt
 
-            val pb = ProcessBuilder(command).redirectErrorStream(true)
-            val env = pb.environment()
-            val currentLd = env["LD_LIBRARY_PATH"].orEmpty()
-            env["LD_LIBRARY_PATH"] = buildString {
-                append(ffmpegLibDir.absolutePath)
-                if (currentLd.isNotBlank()) {
-                    append(":")
-                    append(currentLd)
+        if (!outputFile.extension.equals("mkv", ignoreCase = true)) {
+            val mkvFile = File(outputFile.parentFile, "${outputFile.nameWithoutExtension}.mkv")
+            val mkvAttempt = runFfmpegRemux(videoFile, audioFile, mkvFile)
+            if (mkvAttempt.isSuccess) return@withContext mkvAttempt
+        }
+
+        if (outputFile.extension.equals("mp4", ignoreCase = true)) {
+            val muxerAttempt = runMediaMuxerRemux(videoFile, audioFile, outputFile)
+            if (muxerAttempt.isSuccess) return@withContext muxerAttempt
+        }
+
+        ffmpegAttempt
+    }
+
+    private fun runFfmpegRemux(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+    ): Result<File> = runCatching {
+        FFmpeg.getInstance().init(context)
+        val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+        if (!ffmpegBin.exists()) {
+            error("FFmpeg nativo indisponível neste dispositivo.")
+        }
+        val pkgRoot = File(context.noBackupFilesDir, "youtubedl-android/packages")
+        val libPaths = listOf(
+            File(pkgRoot, "ffmpeg/usr/lib").absolutePath,
+            File(pkgRoot, "python/usr/lib").absolutePath,
+            context.applicationInfo.nativeLibraryDir,
+        ).filter { it.isNotBlank() }
+
+        val command = mutableListOf(
+            ffmpegBin.absolutePath,
+            "-hide_banner",
+            "-loglevel", "error",
+            "-y",
+            "-i", videoFile.absolutePath,
+            "-i", audioFile.absolutePath,
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-c", "copy",
+        )
+        if (outputFile.extension.equals("mp4", ignoreCase = true)) {
+            command.add("-movflags")
+            command.add("+faststart")
+        }
+        command.add(outputFile.absolutePath)
+
+        val pb = ProcessBuilder(command).redirectErrorStream(true)
+        val env = pb.environment()
+        val currentLd = env["LD_LIBRARY_PATH"].orEmpty()
+        env["LD_LIBRARY_PATH"] = (libPaths + listOfNotNull(currentLd.takeIf { it.isNotBlank() }))
+            .joinToString(":")
+        val process = pb.start()
+        val errorOutput = process.inputStream.bufferedReader().use { it.readText() }
+        val exitCode = process.waitFor()
+        if (exitCode != 0 || !outputFile.exists() || outputFile.length() == 0L) {
+            runCatching { outputFile.delete() }
+            error("FFmpeg remux falhou (código $exitCode): ${errorOutput.take(240)}")
+        }
+        outputFile
+    }
+
+    private fun runMediaMuxerRemux(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+    ): Result<File> = runCatching {
+        val videoExtractor = android.media.MediaExtractor()
+        val audioExtractor = android.media.MediaExtractor()
+        var muxer: android.media.MediaMuxer? = null
+        try {
+            videoExtractor.setDataSource(videoFile.absolutePath)
+            audioExtractor.setDataSource(audioFile.absolutePath)
+
+            var videoTrack = -1
+            var videoFormat: android.media.MediaFormat? = null
+            for (i in 0 until videoExtractor.trackCount) {
+                val fmt = videoExtractor.getTrackFormat(i)
+                val mime = fmt.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    videoTrack = i
+                    videoFormat = fmt
+                    break
                 }
             }
-            val process = pb.start()
-            val errorOutput = process.inputStream.bufferedReader().use { it.readText() }
-            val exitCode = process.waitFor()
-            if (exitCode != 0 || !outputFile.exists() || outputFile.length() == 0L) {
-                runCatching { outputFile.delete() }
-                error("FFmpeg remux falhou (código $exitCode): ${errorOutput.take(240)}")
+
+            var audioTrack = -1
+            var audioFormat: android.media.MediaFormat? = null
+            for (i in 0 until audioExtractor.trackCount) {
+                val fmt = audioExtractor.getTrackFormat(i)
+                val mime = fmt.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    audioTrack = i
+                    audioFormat = fmt
+                    break
+                }
+            }
+
+            if (videoTrack < 0 || videoFormat == null || audioTrack < 0 || audioFormat == null) {
+                error("Faixas incompatíveis para MediaMuxer")
+            }
+
+            muxer = android.media.MediaMuxer(
+                outputFile.absolutePath,
+                android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
+            )
+            val outVideoTrack = muxer.addTrack(videoFormat)
+            val outAudioTrack = muxer.addTrack(audioFormat)
+            muxer.start()
+
+            val buffer = java.nio.ByteBuffer.allocate(1024 * 1024)
+            val info = android.media.MediaCodec.BufferInfo()
+
+            videoExtractor.selectTrack(videoTrack)
+            while (true) {
+                info.offset = 0
+                info.size = videoExtractor.readSampleData(buffer, 0)
+                if (info.size < 0) break
+                info.presentationTimeUs = videoExtractor.sampleTime
+                info.flags = if ((videoExtractor.sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else {
+                    0
+                }
+                muxer.writeSampleData(outVideoTrack, buffer, info)
+                videoExtractor.advance()
+            }
+
+            audioExtractor.selectTrack(audioTrack)
+            while (true) {
+                info.offset = 0
+                info.size = audioExtractor.readSampleData(buffer, 0)
+                if (info.size < 0) break
+                info.presentationTimeUs = audioExtractor.sampleTime
+                info.flags = if ((audioExtractor.sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else {
+                    0
+                }
+                muxer.writeSampleData(outAudioTrack, buffer, info)
+                audioExtractor.advance()
+            }
+
+            muxer.stop()
+            if (!outputFile.exists() || outputFile.length() == 0L) {
+                error("MediaMuxer gerou arquivo vazio")
             }
             outputFile
+        } catch (t: Throwable) {
+            runCatching { outputFile.delete() }
+            throw t
+        } finally {
+            runCatching { muxer?.release() }
+            runCatching { videoExtractor.release() }
+            runCatching { audioExtractor.release() }
         }
     }
 
