@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.example.domain.model.DefaultQualityMode
+import com.example.domain.model.DownloadDestinationMode
 import com.example.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -23,9 +24,12 @@ data class UserPreferences(
     val lastSelectedQualityHeight: Int = 0,
     val lastSelectedAudioOnly: Boolean = false,
     val maxConcurrentDownloads: Int = 2,
-    val concurrentFragments: Int = 4,
+    val concurrentFragments: Int = 6,
     val lastClipboardDismissedUrl: String = "",
     val whatsAppStatusTreeUri: String = "",
+    val downloadDestinationMode: DownloadDestinationMode = DownloadDestinationMode.MOVIES,
+    val customDownloadTreeUri: String = "",
+    val customDownloadFolderLabel: String = "",
 )
 
 @Singleton
@@ -43,6 +47,9 @@ class UserPreferencesRepository @Inject constructor(
         val CONCURRENT_FRAGMENTS = intPreferencesKey("concurrent_fragments")
         val LAST_CLIPBOARD_DISMISSED = stringPreferencesKey("last_clipboard_dismissed_url")
         val WHATSAPP_TREE_URI = stringPreferencesKey("whatsapp_status_tree_uri")
+        val DOWNLOAD_DEST_MODE = stringPreferencesKey("download_destination_mode")
+        val CUSTOM_DOWNLOAD_TREE_URI = stringPreferencesKey("custom_download_tree_uri")
+        val CUSTOM_DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("custom_download_folder_label")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data
@@ -66,9 +73,14 @@ class UserPreferencesRepository @Inject constructor(
                 lastSelectedQualityHeight = prefs[Keys.LAST_QUALITY_HEIGHT] ?: 0,
                 lastSelectedAudioOnly = prefs[Keys.LAST_AUDIO_ONLY] ?: false,
                 maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT_DOWNLOADS] ?: 2).coerceIn(1, 4),
-                concurrentFragments = (prefs[Keys.CONCURRENT_FRAGMENTS] ?: 4).coerceIn(1, 8),
+                concurrentFragments = (prefs[Keys.CONCURRENT_FRAGMENTS] ?: 6).coerceIn(1, 8),
                 lastClipboardDismissedUrl = prefs[Keys.LAST_CLIPBOARD_DISMISSED] ?: "",
                 whatsAppStatusTreeUri = prefs[Keys.WHATSAPP_TREE_URI] ?: "",
+                downloadDestinationMode = prefs[Keys.DOWNLOAD_DEST_MODE]
+                    ?.let { runCatching { DownloadDestinationMode.valueOf(it) }.getOrNull() }
+                    ?: DownloadDestinationMode.MOVIES,
+                customDownloadTreeUri = prefs[Keys.CUSTOM_DOWNLOAD_TREE_URI] ?: "",
+                customDownloadFolderLabel = prefs[Keys.CUSTOM_DOWNLOAD_FOLDER_LABEL] ?: "",
             )
         }
 
@@ -109,5 +121,19 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setWhatsAppStatusTreeUri(uriString: String) {
         dataStore.edit { it[Keys.WHATSAPP_TREE_URI] = uriString }
+    }
+
+    suspend fun setDownloadDestination(
+        mode: DownloadDestinationMode,
+        customTreeUri: String = "",
+        customFolderLabel: String = "",
+    ) {
+        dataStore.edit {
+            it[Keys.DOWNLOAD_DEST_MODE] = mode.name
+            if (mode == DownloadDestinationMode.CUSTOM_FOLDER) {
+                it[Keys.CUSTOM_DOWNLOAD_TREE_URI] = customTreeUri
+                it[Keys.CUSTOM_DOWNLOAD_FOLDER_LABEL] = customFolderLabel
+            }
+        }
     }
 }

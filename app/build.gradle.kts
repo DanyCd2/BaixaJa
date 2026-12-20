@@ -50,15 +50,21 @@ android {
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       ndk {
-        abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        abiFilters += listOf("arm64-v8a")
       }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      val requestedAbis = providers.gradleProperty("targetAbis").orNull
+        ?.split(",")
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.takeIf { it.isNotEmpty() }
+        ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64")
       ndk {
-        abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        abiFilters += requestedAbis
       }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.

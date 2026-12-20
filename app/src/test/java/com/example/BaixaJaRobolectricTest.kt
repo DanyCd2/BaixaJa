@@ -208,4 +208,131 @@ class BaixaJaRobolectricTest {
         composeTestRule.onNodeWithTag("fix_link_scheme_button").performClick()
         assertEquals(true, fixClicked)
     }
+
+    @Test
+    fun `metadata info cache stores retrieves and invalidates entries`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cache = com.example.data.engine.MetadataInfoCache(context)
+        val url = "https://youtu.be/cacheTest123"
+        val json = """{"id":"cacheTest123","title":"Cache Test"}"""
+
+        cache.invalidate(url)
+        assertEquals(null, cache.getFresh(url))
+
+        cache.put(url, json, "youtube:player_client=android_vr,android")
+        val entry = cache.getFresh(url)
+        assertNotNull(entry)
+        assertEquals(json, entry?.infoJsonFile?.readText(Charsets.UTF_8))
+        assertEquals("youtube:player_client=android_vr,android", entry?.extractorArgs)
+
+        cache.invalidate(url)
+        assertEquals(null, cache.getFresh(url))
+    }
+
+    @Test
+    fun `destination display names and background analyses tray work cleanly`() {
+        assertEquals(
+            "Movies/BaixaJá",
+            com.example.data.util.SafFolderHelper.destinationDisplayName(
+                com.example.domain.model.DownloadDestinationMode.MOVIES,
+                "",
+            ),
+        )
+        assertEquals(
+            "Download/BaixaJá",
+            com.example.data.util.SafFolderHelper.destinationDisplayName(
+                com.example.domain.model.DownloadDestinationMode.DOWNLOADS,
+                "",
+            ),
+        )
+        assertEquals(
+            "Cartão SD/Filmes",
+            com.example.data.util.SafFolderHelper.destinationDisplayName(
+                com.example.domain.model.DownloadDestinationMode.CUSTOM_FOLDER,
+                "Cartão SD/Filmes",
+            ),
+        )
+
+        var openedUrl = ""
+        val task1 = com.example.service.AnalysisTask(
+            id = "t1",
+            url = userYouTubeLink,
+            status = com.example.service.AnalysisStatus.Analyzing,
+        )
+        val task2 = com.example.service.AnalysisTask(
+            id = "t2",
+            url = "https://www.instagram.com/reel/abc/",
+            status = com.example.service.AnalysisStatus.Ready(
+                com.example.domain.model.VideoMetadata(
+                    url = "https://www.instagram.com/reel/abc/",
+                    title = "Reel Pronto",
+                    author = "Canal",
+                    sourceSite = "Instagram",
+                    description = "",
+                    thumbnailUrl = "",
+                    durationSeconds = 30L,
+                    uploadDate = "",
+                    viewCount = null,
+                    likeCount = null,
+                    isDrmProtected = false,
+                    formatOptions = emptyList(),
+                ),
+            ),
+        )
+
+        composeTestRule.setContent {
+            BaixaJaTheme(themeMode = ThemeMode.LIGHT) {
+                PasteLinkScreen(
+                    uiState = PasteLinkUiState(
+                        engineState = EngineState.Ready("2026.12.01", true),
+                    ),
+                    themeMode = ThemeMode.LIGHT,
+                    savedLinksCount = 0,
+                    onInputChanged = {},
+                    onPasteFromClipboard = {},
+                    onUseSuggestedClipboard = {},
+                    onDismissClipboardSuggestion = {},
+                    onRemoveLink = {},
+                    onClearInput = {},
+                    onAnalyzeSingleUrl = {},
+                    onSaveMultipleToCollector = {},
+                    onOpenSavedTab = {},
+                    onToggleQuickTheme = {},
+                    onUserMessageShown = {},
+                    backgroundAnalyses = listOf(task1, task2),
+                    onOpenAnalysisTask = { openedUrl = it.url },
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("background_analyses_tray").assertExists()
+        composeTestRule.onNodeWithText("Reel Pronto").assertExists()
+        composeTestRule.onNodeWithTag("analysis_task_row_t2").performScrollTo().performClick()
+        assertEquals("https://www.instagram.com/reel/abc/", openedUrl)
+    }
+
+    @Test
+    fun `room v3 persists custom download destination fields`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val id = db.downloadDao().insert(
+                DownloadEntity(
+                    url = userYouTubeLink,
+                    title = "Custom Dest",
+                    destinationMode = com.example.domain.model.DownloadDestinationMode.CUSTOM_FOLDER.name,
+                    customTreeUri = "content://com.android.externalstorage.documents/tree/primary%3AVideos",
+                    customFolderLabel = "Videos",
+                ),
+            )
+            val saved = db.downloadDao().getById(id)
+            assertEquals("CUSTOM_FOLDER", saved?.destinationMode)
+            assertEquals("Videos", saved?.customFolderLabel)
+            assertNotNull(saved?.customTreeUri)
+        } finally {
+            db.close()
+        }
+    }
 }

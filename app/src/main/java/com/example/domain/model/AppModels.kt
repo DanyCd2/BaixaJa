@@ -20,6 +20,12 @@ enum class DefaultQualityMode {
     SMALLEST,
 }
 
+enum class DownloadDestinationMode(val displayLabel: String) {
+    MOVIES("Galeria (Movies/BaixaJá)"),
+    DOWNLOADS("Downloads (Download/BaixaJá)"),
+    CUSTOM_FOLDER("Pasta personalizada"),
+}
+
 enum class SupportedPlatform(val displayName: String) {
     INSTAGRAM("Instagram"),
     TIKTOK("TikTok"),

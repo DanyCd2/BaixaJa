@@ -33,13 +33,16 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Minimize
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.domain.model.DownloadDestinationMode
 import com.example.domain.model.VideoMetadata
 import com.example.domain.util.Formatters
 
@@ -75,9 +79,12 @@ fun MetadataScreen(
     uiState: MetadataUiState,
     onLoad: (String, Boolean) -> Unit,
     onBack: () -> Unit,
+    onCancelAnalysis: () -> Unit = onBack,
     onOpenQualitySheet: () -> Unit,
     onDismissQualitySheet: () -> Unit,
     onRememberChoiceChanged: (Boolean) -> Unit,
+    onDestinationModeSelected: (DownloadDestinationMode) -> Unit = {},
+    onCustomFolderSelected: (String, String) -> Unit = { _, _ -> },
     onFormatChosen: (com.example.domain.model.VideoFormatOption) -> Unit,
     onTogglePlaylistEntry: (String) -> Unit,
     onSelectAllPlaylist: (Boolean) -> Unit,
@@ -108,6 +115,24 @@ fun MetadataScreen(
                         )
                     }
                 },
+                actions = {
+                    if (uiState.loadState is MetadataLoadState.Loading) {
+                        TextButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("metadata_minimize_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Minimize,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.size(4.dp))
+                            Text(stringResource(R.string.analysis_btn_minimize))
+                        }
+                    }
+                },
             )
         },
     ) { padding ->
@@ -119,16 +144,59 @@ fun MetadataScreen(
             when (val state = uiState.loadState) {
                 is MetadataLoadState.Loading -> {
                     Column(
-                        modifier = Modifier.align(Alignment.Center),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .widthIn(max = 420.dp)
+                            .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         CircularProgressIndicator()
                         Text(
-                            text = stringResource(R.string.metadata_loading),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = if (uiState.isQueuedForAnalysis) {
+                                stringResource(R.string.analysis_status_queued)
+                            } else {
+                                stringResource(R.string.metadata_loading)
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
+                        Text(
+                            text = url,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        FilledTonalButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("metadata_minimize_cta"),
+                        ) {
+                            Icon(Icons.Rounded.Minimize, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(stringResource(R.string.analysis_btn_minimize_hint))
+                        }
+                        TextButton(
+                            onClick = onCancelAnalysis,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("metadata_cancel_analysis_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text(
+                                text = stringResource(R.string.analysis_btn_cancel),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                     }
                 }
 
@@ -377,7 +445,11 @@ fun MetadataScreen(
                         QualityBottomSheet(
                             formats = meta.formatOptions,
                             rememberChoice = uiState.rememberChoice,
+                            destinationMode = uiState.destinationMode,
+                            customFolderLabel = uiState.customFolderLabel,
                             onRememberChoiceChanged = onRememberChoiceChanged,
+                            onDestinationModeSelected = onDestinationModeSelected,
+                            onCustomFolderSelected = onCustomFolderSelected,
                             onFormatSelected = onFormatChosen,
                             onDismiss = onDismissQualitySheet,
                         )

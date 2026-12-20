@@ -1,5 +1,8 @@
 package com.example.ui.metadata
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,8 +22,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Compress
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -28,16 +33,25 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.util.SafFolderHelper
 import com.example.domain.model.ConsumptionTag
+import com.example.domain.model.DownloadDestinationMode
 import com.example.domain.model.VideoFormatOption
 import com.example.domain.util.Formatters
 
@@ -46,13 +60,29 @@ import com.example.domain.util.Formatters
 fun QualityBottomSheet(
     formats: List<VideoFormatOption>,
     rememberChoice: Boolean,
+    destinationMode: DownloadDestinationMode = DownloadDestinationMode.MOVIES,
+    customFolderLabel: String = "",
     onRememberChoiceChanged: (Boolean) -> Unit,
+    onDestinationModeSelected: (DownloadDestinationMode) -> Unit = {},
+    onCustomFolderSelected: (String, String) -> Unit = { _, _ -> },
     onFormatSelected: (VideoFormatOption) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val realFormats = formats.filterNot { it.isSpecialPreset }
     val presetFormats = formats.filter { it.isSpecialPreset }
+    var showDestOptions by remember { mutableStateOf(false) }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val label = SafFolderHelper.persistAndLabelFolder(context, uri)
+            onCustomFolderSelected(uri.toString(), label)
+            showDestOptions = false
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -79,10 +109,90 @@ fun QualityBottomSheet(
                 )
             }
 
+            // Per-video destination selector
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showDestOptions = !showDestOptions }
+                    .testTag("quality_destination_row"),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.dest_save_in_label,
+                                SafFolderHelper.destinationDisplayName(destinationMode, customFolderLabel),
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { showDestOptions = !showDestOptions },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(stringResource(R.string.dest_change_short))
+                        }
+                    }
+
+                    if (showDestOptions) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            FilterChip(
+                                selected = destinationMode == DownloadDestinationMode.MOVIES,
+                                onClick = {
+                                    onDestinationModeSelected(DownloadDestinationMode.MOVIES)
+                                    showDestOptions = false
+                                },
+                                label = { Text(stringResource(R.string.dest_mode_movies), maxLines = 1) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            )
+                            FilterChip(
+                                selected = destinationMode == DownloadDestinationMode.DOWNLOADS,
+                                onClick = {
+                                    onDestinationModeSelected(DownloadDestinationMode.DOWNLOADS)
+                                    showDestOptions = false
+                                },
+                                label = { Text(stringResource(R.string.dest_mode_downloads), maxLines = 1) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            )
+                            FilterChip(
+                                selected = destinationMode == DownloadDestinationMode.CUSTOM_FOLDER,
+                                onClick = { folderPicker.launch(null) },
+                                label = { Text(stringResource(R.string.dest_mode_custom), maxLines = 1) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp),
+                    .heightIn(max = 380.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(items = realFormats, key = { it.id }) { option ->

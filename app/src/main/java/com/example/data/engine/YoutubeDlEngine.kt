@@ -45,6 +45,7 @@ class DrmProtectedException(message: String) : IllegalStateException(message)
 class YoutubeDlEngine @Inject constructor(
     @ApplicationContext private val context: Context,
     private val cookieStoreHelper: CookieStoreHelper,
+    private val metadataInfoCache: MetadataInfoCache,
 ) {
     private val initMutex = Mutex()
     private val _engineState = MutableStateFlow<EngineState>(EngineState.Idle)
@@ -130,7 +131,10 @@ class YoutubeDlEngine @Inject constructor(
         }
     }
 
-    suspend fun fetchMetadata(url: String): Result<VideoMetadata> = withContext(Dispatchers.IO) {
+    suspend fun fetchMetadata(
+        url: String,
+        processId: String? = null,
+    ): Result<VideoMetadata> = withContext(Dispatchers.IO) {
         if (_engineState.value !is EngineState.Ready) {
             initialize(autoUpdate = false)
         }
@@ -158,7 +162,7 @@ class YoutubeDlEngine @Inject constructor(
                     addOption("--no-warnings")
                     addOption("--flat-playlist")
                     addOption("--force-ipv4")
-                    addOption("--socket-timeout", "20")
+                    addOption("--socket-timeout", "15")
                     addOption("--retries", "2")
                     if (extractorArgs != null) {
                         addOption("--extractor-args", extractorArgs)
@@ -167,7 +171,11 @@ class YoutubeDlEngine @Inject constructor(
                         addOption("--cookies", path)
                     }
                 }
-                val response = YoutubeDL.getInstance().execute(request)
+                val response = if (!processId.isNullOrBlank()) {
+                    YoutubeDL.getInstance().execute(request, processId)
+                } else {
+                    YoutubeDL.getInstance().execute(request)
+                }
                 val jsonOutput = response.out.trim()
                 if (jsonOutput.isBlank()) {
                     val rawErr = response.err.orEmpty()
@@ -183,6 +191,13 @@ class YoutubeDlEngine @Inject constructor(
                         "Este vídeo possui proteção DRM e não pode ser baixado.",
                     )
                 }
+                if (!metadata.isPlaylist) {
+                    metadataInfoCache.put(
+                        url = url,
+                        rawJson = jsonOutput,
+                        extractorArgs = extractorArgs,
+                    )
+                }
                 metadata
             }
 
@@ -190,6 +205,9 @@ class YoutubeDlEngine @Inject constructor(
             val err = attempt.exceptionOrNull()
             if (err is DrmProtectedException) {
                 return@withContext Result.failure(err)
+            }
+            if (err is kotlinx.coroutines.CancellationException) {
+                throw err
             }
             lastError = err
             Log.w(TAG, "Tentativa de metadados falhou (client=$extractorArgs): ${err?.message}")
@@ -212,6 +230,7 @@ class YoutubeDlEngine @Inject constructor(
         concurrentFragments: Int,
         allowFfmpegPostProcess: Boolean = isFfmpegReady(),
         extractorArgs: String? = null,
+        infoJsonFile: File? = null,
         onProgress: (DownloadProgressSnapshot) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         if (_engineState.value !is EngineState.Ready) {
@@ -225,19 +244,30 @@ class YoutubeDlEngine @Inject constructor(
 
         if (!outputDir.exists()) outputDir.mkdirs()
 
+        val useCachedInfo = infoJsonFile != null && infoJsonFile.exists() && infoJsonFile.length() > 0L
+
         runCatching {
-            val request = YoutubeDLRequest(url).apply {
+            val request = if (useCachedInfo) {
+                YoutubeDLRequest(emptyList()).apply {
+                    addOption("--load-info-json", infoJsonFile!!.absolutePath)
+                }
+            } else {
+                YoutubeDLRequest(url)
+            }.apply {
                 addOption("--no-mtime")
+                addOption("--no-playlist")
                 addOption("--continue")
                 addOption("--no-warnings")
                 addOption("--force-ipv4")
-                addOption("--socket-timeout", "25")
+                addOption("--buffer-size", "16K")
+                addOption("--http-chunk-size", "10M")
+                addOption("--socket-timeout", "20")
                 addOption("--retries", "3")
                 addOption("--fragment-retries", "5")
                 addOption("--concurrent-fragments", concurrentFragments.coerceIn(1, 8).toString())
                 addOption("-o", File(outputDir, "%(title).70s [%(id)s].%(ext)s").absolutePath)
 
-                if (extractorArgs != null) {
+                if (!useCachedInfo && extractorArgs != null) {
                     addOption("--extractor-args", extractorArgs)
                 }
 

@@ -102,6 +102,7 @@ class MainActivity : ComponentActivity() {
             val pasteUiState by pasteLinkViewModel.uiState.collectAsStateWithLifecycle()
             val savedCount by pasteLinkViewModel.savedLinksCount.collectAsStateWithLifecycle()
             val queueCount by pasteLinkViewModel.activeQueueCount.collectAsStateWithLifecycle()
+            val backgroundAnalyses by pasteLinkViewModel.backgroundAnalyses.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
 
             val notificationPermLauncher = rememberLauncherForActivityResult(
@@ -241,6 +242,11 @@ class MainActivity : ComponentActivity() {
                                 onToggleQuickTheme = pasteLinkViewModel::onToggleQuickTheme,
                                 onUserMessageShown = pasteLinkViewModel::onUserMessageShown,
                                 onApplySuggestedLinkFix = pasteLinkViewModel::onApplySuggestedLinkFix,
+                                backgroundAnalyses = backgroundAnalyses,
+                                onAnalyzeAllParallel = pasteLinkViewModel::onAnalyzeAllDetected,
+                                onOpenAnalysisTask = { task -> navController.navigate(MetadataRoute(task.url)) },
+                                onDismissAnalysisTask = pasteLinkViewModel::onDismissBackgroundAnalysis,
+                                onClearFinishedAnalyses = pasteLinkViewModel::onClearFinishedAnalyses,
                             )
                         }
 
@@ -321,6 +327,8 @@ class MainActivity : ComponentActivity() {
                                 onSetDefaultQuality = vm::setDefaultQualityMode,
                                 onSetMaxConcurrentDownloads = vm::setMaxConcurrentDownloads,
                                 onSetConcurrentFragments = vm::setConcurrentFragments,
+                                onSetDestinationMode = vm::setDownloadDestinationMode,
+                                onSetCustomFolder = vm::setCustomDownloadFolder,
                                 onUpdateEngineClicked = vm::updateYoutubeDlNow,
                                 onRefreshStorage = vm::refreshStorage,
                                 onMessageShown = vm::clearMessage,
@@ -337,9 +345,15 @@ class MainActivity : ComponentActivity() {
                                 uiState = state,
                                 onLoad = vm::load,
                                 onBack = { navController.popBackStack() },
+                                onCancelAnalysis = {
+                                    vm.cancelActiveAnalysis()
+                                    navController.popBackStack()
+                                },
                                 onOpenQualitySheet = vm::onOpenQualitySheet,
                                 onDismissQualitySheet = vm::onDismissQualitySheet,
                                 onRememberChoiceChanged = vm::onRememberChoiceChanged,
+                                onDestinationModeSelected = vm::onDestinationModeSelected,
+                                onCustomFolderSelected = vm::onCustomFolderSelected,
                                 onFormatChosen = vm::onFormatChosen,
                                 onTogglePlaylistEntry = vm::onTogglePlaylistEntry,
                                 onSelectAllPlaylist = vm::onSelectAllPlaylist,

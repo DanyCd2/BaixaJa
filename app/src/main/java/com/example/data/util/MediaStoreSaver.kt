@@ -5,8 +5,11 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.documentfile.provider.DocumentFile
+import com.example.domain.model.DownloadDestinationMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,10 +18,134 @@ import java.io.InputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
+data class SavedMediaResult(
+    val uri: Uri,
+    val bytes: Long,
+    val usedFallbackToDefault: Boolean = false,
+)
+
 @Singleton
 class MediaStoreSaver @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
+    suspend fun saveFileToDestination(
+        sourceFile: File,
+        desiredTitle: String,
+        isAudioOnly: Boolean,
+        destinationMode: DownloadDestinationMode,
+        customTreeUri: String?,
+        subFolder: String = "BaixaJá",
+    ): Result<SavedMediaResult> = withContext(Dispatchers.IO) {
+        if (destinationMode == DownloadDestinationMode.CUSTOM_FOLDER && !customTreeUri.isNullOrBlank()) {
+            val safResult = saveToSafTree(
+                sourceFile = sourceFile,
+                desiredTitle = desiredTitle,
+                isAudioOnly = isAudioOnly,
+                treeUriString = customTreeUri,
+            )
+            if (safResult.isSuccess) {
+                return@withContext safResult
+            }
+        }
+
+        val fallbackUsed = destinationMode == DownloadDestinationMode.CUSTOM_FOLDER
+        val mediaRes = when (destinationMode) {
+            DownloadDestinationMode.DOWNLOADS -> saveFileToDownloads(sourceFile, desiredTitle, isAudioOnly, subFolder)
+            else -> saveFileToGallery(sourceFile, desiredTitle, isAudioOnly, subFolder)
+        }
+        mediaRes.map { (uri, bytes) ->
+            SavedMediaResult(uri = uri, bytes = bytes, usedFallbackToDefault = fallbackUsed)
+        }
+    }
+
+    private fun saveToSafTree(
+        sourceFile: File,
+        desiredTitle: String,
+        isAudioOnly: Boolean,
+        treeUriString: String,
+    ): Result<SavedMediaResult> = runCatching {
+        val treeUri = Uri.parse(treeUriString)
+        val treeDoc = DocumentFile.fromTreeUri(context, treeUri)
+            ?: error("Pasta personalizada indisponível")
+        if (!treeDoc.canWrite()) {
+            error("Sem permissão de escrita na pasta selecionada")
+        }
+
+        val ext = sourceFile.extension.lowercase().ifBlank { if (isAudioOnly) "mp3" else "mp4" }
+        val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: if (isAudioOnly) "audio/mpeg" else "video/mp4"
+        val baseName = sanitizeFileName(desiredTitle)
+        var targetName = "$baseName.$ext"
+        var counter = 2
+        while (treeDoc.findFile(targetName) != null && counter <= 50) {
+            targetName = "${baseName}_($counter).$ext"
+            counter++
+        }
+
+        val docFile = treeDoc.createFile(mimeType, targetName)
+            ?: error("Falha ao criar arquivo na pasta escolhida")
+
+        try {
+            context.contentResolver.openOutputStream(docFile.uri)?.use { out ->
+                sourceFile.inputStream().use { input ->
+                    input.copyTo(out)
+                }
+            } ?: error("Falha ao gravar arquivo na pasta escolhida")
+
+            SavedMediaResult(uri = docFile.uri, bytes = sourceFile.length())
+        } catch (e: Exception) {
+            runCatching { docFile.delete() }
+            throw e
+        }
+    }
+
+    suspend fun saveFileToDownloads(
+        sourceFile: File,
+        desiredTitle: String,
+        isAudioOnly: Boolean,
+        subFolder: String = "BaixaJá",
+    ): Result<Pair<Uri, Long>> = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return@withContext saveFileToGallery(sourceFile, desiredTitle, isAudioOnly, subFolder)
+        }
+        runCatching {
+            val ext = sourceFile.extension.lowercase().ifBlank { if (isAudioOnly) "mp3" else "mp4" }
+            val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: if (isAudioOnly) "audio/mpeg" else "video/mp4"
+            val cleanName = sanitizeFileName(desiredTitle) + ".$ext"
+
+            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val relativeDir = "${Environment.DIRECTORY_DOWNLOADS}/$subFolder"
+
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, cleanName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+
+            val resolver = context.contentResolver
+            val targetUri = resolver.insert(collection, values)
+                ?: error("Não foi possível criar arquivo na pasta Downloads")
+
+            try {
+                resolver.openOutputStream(targetUri)?.use { out ->
+                    sourceFile.inputStream().use { input ->
+                        input.copyTo(out)
+                    }
+                } ?: error("Falha ao abrir saída do MediaStore (Downloads)")
+
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(targetUri, values, null, null)
+                targetUri to sourceFile.length()
+            } catch (e: Exception) {
+                resolver.delete(targetUri, null, null)
+                throw e
+            }
+        }
+    }
+
     suspend fun saveFileToGallery(
         sourceFile: File,
         desiredTitle: String,
@@ -140,7 +267,13 @@ class MediaStoreSaver @Inject constructor(
     suspend fun deleteMediaUri(uriString: String?) = withContext(Dispatchers.IO) {
         if (uriString.isNullOrBlank()) return@withContext
         runCatching {
-            context.contentResolver.delete(Uri.parse(uriString), null, null)
+            val uri = Uri.parse(uriString)
+            if (DocumentsContract.isDocumentUri(context, uri)) {
+                DocumentFile.fromSingleUri(context, uri)?.delete()
+                    ?: DocumentsContract.deleteDocument(context.contentResolver, uri)
+            } else {
+                context.contentResolver.delete(uri, null, null)
+            }
         }
     }
 
@@ -152,3 +285,4 @@ class MediaStoreSaver @Inject constructor(
         return cleaned.ifBlank { "video_${System.currentTimeMillis()}" }
     }
 }
+

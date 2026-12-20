@@ -166,6 +166,30 @@
     <string name="floating_collector_notif_stop">Fechar</string>
     <string name="floating_collector_fix_scheme">Corrigir</string>
 
+    <!-- Background Analyses -->
+    <string name="analysis_tray_title">Análises em segundo plano</string>
+    <string name="analysis_tray_summary_active">%1$d a analisar</string>
+    <string name="analysis_tray_summary_ready">%1$d pronta(s)</string>
+    <string name="analysis_tray_clear_done">Limpar concluídas</string>
+    <string name="analysis_status_queued">Na fila de análise…</string>
+    <string name="analysis_status_analyzing">A analisar vídeo…</string>
+    <string name="analysis_status_ready">Pronto — toque para baixar</string>
+    <string name="analysis_btn_minimize">Minimizar</string>
+    <string name="analysis_btn_minimize_hint">Minimizar e analisar outro</string>
+    <string name="analysis_btn_cancel">Cancelar análise</string>
+    <string name="btn_analyze_all_parallel">Analisar todos (%1$d)</string>
+
+    <!-- Download Destination -->
+    <string name="dest_section_title">Destino dos downloads</string>
+    <string name="dest_mode_movies">Galeria (Movies)</string>
+    <string name="dest_mode_downloads">Downloads</string>
+    <string name="dest_mode_custom">Outra pasta…</string>
+    <string name="dest_change_folder">Escolher pasta</string>
+    <string name="dest_save_in_label">Salvar em: %1$s</string>
+    <string name="dest_change_short">Alterar</string>
+    <string name="dest_reset_default">Usar padrão (Movies/BaixaJá)</string>
+    <string name="dest_updated_toast">Destino atualizado: %1$s</string>
+
     <!-- Notifications -->
     <string name="notification_channel_downloads">Downloads de vídeos</string>
     <string name="notification_channel_downloads_desc">Progresso, velocidade e controles dos downloads em segundo plano</string>

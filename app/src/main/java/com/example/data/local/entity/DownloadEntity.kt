@@ -27,6 +27,9 @@ data class DownloadEntity(
     val tempFilePath: String? = null,
     val errorMessage: String? = null,
     val wifiOnly: Boolean = false,
+    val destinationMode: String = "MOVIES",
+    val customTreeUri: String? = null,
+    val customFolderLabel: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

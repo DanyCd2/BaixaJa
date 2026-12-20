@@ -33,8 +33,17 @@ object AppModule {
             AppDatabase::class.java,
             "baixaja.db",
         )
+            .addMigrations(MIGRATION_2_3)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
+    }
+
+    private val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+        override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE downloads ADD COLUMN destinationMode TEXT NOT NULL DEFAULT 'MOVIES'")
+            db.execSQL("ALTER TABLE downloads ADD COLUMN customTreeUri TEXT")
+            db.execSQL("ALTER TABLE downloads ADD COLUMN customFolderLabel TEXT")
+        }
     }
 
     @Provides

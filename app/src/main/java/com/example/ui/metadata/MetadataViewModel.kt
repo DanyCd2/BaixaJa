@@ -2,14 +2,17 @@ package com.example.ui.metadata
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.engine.YoutubeDlEngine
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.util.NetworkMonitor
 import com.example.data.util.StorageHelper
+import com.example.domain.model.DownloadDestinationMode
 import com.example.domain.model.VideoFormatOption
 import com.example.domain.model.VideoMetadata
+import com.example.service.AnalysisStatus
 import com.example.service.DownloadQueueManager
+import com.example.service.MetadataAnalysisManager
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,9 +36,14 @@ data class PendingDownloadCheck(
 
 data class MetadataUiState(
     val url: String = "",
+    val analysisId: String? = null,
+    val isQueuedForAnalysis: Boolean = false,
     val loadState: MetadataLoadState = MetadataLoadState.Loading,
     val showQualitySheet: Boolean = false,
     val rememberChoice: Boolean = true,
+    val destinationMode: DownloadDestinationMode = DownloadDestinationMode.MOVIES,
+    val customTreeUri: String = "",
+    val customFolderLabel: String = "",
     val pendingCheck: PendingDownloadCheck? = null,
     val queuedMessage: String? = null,
     val navigateToQueue: Boolean = false,
@@ -43,7 +51,7 @@ data class MetadataUiState(
 
 @HiltViewModel
 class MetadataViewModel @Inject constructor(
-    private val youtubeDlEngine: YoutubeDlEngine,
+    private val analysisManager: MetadataAnalysisManager,
     private val queueManager: DownloadQueueManager,
     private val preferencesRepository: UserPreferencesRepository,
     private val networkMonitor: NetworkMonitor,
@@ -53,34 +61,93 @@ class MetadataViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(MetadataUiState())
     val uiState: StateFlow<MetadataUiState> = _uiState.asStateFlow()
 
-    private var loadedUrl: String = ""
+    private var observeJob: Job? = null
+    private var boundAnalysisId: String? = null
 
     fun load(url: String, forceReload: Boolean = false) {
         if (url.isBlank()) return
-        if (!forceReload && url == loadedUrl && _uiState.value.loadState is MetadataLoadState.Success) {
+        if (!forceReload && boundAnalysisId != null && _uiState.value.url == url) {
             return
         }
-        loadedUrl = url
-        _uiState.update { it.copy(url = url, loadState = MetadataLoadState.Loading) }
 
         viewModelScope.launch {
             val prefs = preferencesRepository.preferencesFlow.first()
-            _uiState.update { it.copy(rememberChoice = prefs.rememberQualityChoice) }
+            _uiState.update {
+                it.copy(
+                    rememberChoice = prefs.rememberQualityChoice,
+                    destinationMode = prefs.downloadDestinationMode,
+                    customTreeUri = prefs.customDownloadTreeUri,
+                    customFolderLabel = prefs.customDownloadFolderLabel,
+                )
+            }
+        }
 
-            youtubeDlEngine.fetchMetadata(url).fold(
-                onSuccess = { metadata ->
-                    _uiState.update { it.copy(loadState = MetadataLoadState.Success(metadata)) }
-                },
-                onFailure = { error ->
-                    _uiState.update {
-                        it.copy(
-                            loadState = MetadataLoadState.Error(
-                                error.localizedMessage ?: "Falha ao analisar este vídeo.",
-                            ),
-                        )
-                    }
-                },
+        val id = analysisManager.startAnalysis(url = url, forceReload = forceReload)
+        boundAnalysisId = id
+        _uiState.update {
+            it.copy(
+                url = url,
+                analysisId = id,
+                loadState = MetadataLoadState.Loading,
             )
+        }
+        observeAnalysis(id)
+    }
+
+    fun cancelActiveAnalysis() {
+        val id = boundAnalysisId ?: return
+        observeJob?.cancel()
+        analysisManager.cancelAnalysis(id)
+        boundAnalysisId = null
+    }
+
+    private fun observeAnalysis(id: String) {
+        observeJob?.cancel()
+        observeJob = viewModelScope.launch {
+            analysisManager.observeTask(id).collect { task ->
+                if (task == null) return@collect
+                when (val status = task.status) {
+                    is AnalysisStatus.Queued -> {
+                        _uiState.update {
+                            it.copy(
+                                isQueuedForAnalysis = true,
+                                loadState = MetadataLoadState.Loading,
+                            )
+                        }
+                    }
+                    is AnalysisStatus.Analyzing -> {
+                        _uiState.update {
+                            it.copy(
+                                isQueuedForAnalysis = false,
+                                loadState = MetadataLoadState.Loading,
+                            )
+                        }
+                    }
+                    is AnalysisStatus.Ready -> {
+                        _uiState.update { current ->
+                            val existing = (current.loadState as? MetadataLoadState.Success)?.metadata
+                            // Preserve user's playlist checkbox selections if already loaded
+                            val meta = if (existing != null && existing.url == status.metadata.url && existing.isPlaylist) {
+                                existing
+                            } else {
+                                status.metadata
+                            }
+                            current.copy(
+                                isQueuedForAnalysis = false,
+                                loadState = MetadataLoadState.Success(meta),
+                            )
+                        }
+                    }
+                    is AnalysisStatus.Error -> {
+                        _uiState.update {
+                            it.copy(
+                                isQueuedForAnalysis = false,
+                                loadState = MetadataLoadState.Error(status.message),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -96,6 +163,27 @@ class MetadataViewModel @Inject constructor(
         _uiState.update { it.copy(rememberChoice = enabled) }
         viewModelScope.launch {
             preferencesRepository.setRememberQualityChoice(enabled)
+        }
+    }
+
+    fun onDestinationModeSelected(mode: DownloadDestinationMode) {
+        _uiState.update { it.copy(destinationMode = mode) }
+    }
+
+    fun onCustomFolderSelected(treeUri: String, label: String) {
+        _uiState.update {
+            it.copy(
+                destinationMode = DownloadDestinationMode.CUSTOM_FOLDER,
+                customTreeUri = treeUri,
+                customFolderLabel = label,
+            )
+        }
+        viewModelScope.launch {
+            preferencesRepository.setDownloadDestination(
+                mode = DownloadDestinationMode.CUSTOM_FOLDER,
+                customTreeUri = treeUri,
+                customFolderLabel = label,
+            )
         }
     }
 
@@ -159,7 +247,8 @@ class MetadataViewModel @Inject constructor(
 
     fun confirmDownload(option: VideoFormatOption, waitForWifi: Boolean) {
         _uiState.update { it.copy(pendingCheck = null) }
-        val meta = (_uiState.value.loadState as? MetadataLoadState.Success)?.metadata ?: return
+        val state = _uiState.value
+        val meta = (state.loadState as? MetadataLoadState.Success)?.metadata ?: return
 
         viewModelScope.launch {
             if (meta.isPlaylist) {
@@ -178,8 +267,12 @@ class MetadataViewModel @Inject constructor(
                         isAudioOnly = option.isAudioOnly,
                         estimatedBytes = 0L,
                         forceWifiOnly = if (waitForWifi) true else null,
+                        destinationModeOverride = state.destinationMode,
+                        customTreeUriOverride = state.customTreeUri,
+                        customFolderLabelOverride = state.customFolderLabel,
                     )
                 }
+                boundAnalysisId?.let { analysisManager.dismissAnalysis(it) }
                 _uiState.update {
                     it.copy(
                         queuedMessage = "${selected.size} vídeo(s) adicionado(s) à fila",
@@ -200,7 +293,11 @@ class MetadataViewModel @Inject constructor(
                     isAudioOnly = option.isAudioOnly,
                     estimatedBytes = option.estimatedBytes,
                     forceWifiOnly = if (waitForWifi) true else null,
+                    destinationModeOverride = state.destinationMode,
+                    customTreeUriOverride = state.customTreeUri,
+                    customFolderLabelOverride = state.customFolderLabel,
                 )
+                boundAnalysisId?.let { analysisManager.dismissAnalysis(it) }
                 _uiState.update {
                     it.copy(
                         queuedMessage = if (waitForWifi) {
@@ -219,3 +316,4 @@ class MetadataViewModel @Inject constructor(
         _uiState.update { it.copy(navigateToQueue = false, queuedMessage = null) }
     }
 }
+

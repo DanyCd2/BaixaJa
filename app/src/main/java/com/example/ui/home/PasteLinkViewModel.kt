@@ -12,6 +12,8 @@ import com.example.domain.model.ThemeMode
 import com.example.domain.util.LinkValidationFeedback
 import com.example.domain.util.LinkValidator
 import com.example.domain.util.UrlExtractor
+import com.example.service.AnalysisTask
+import com.example.service.MetadataAnalysisManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,11 +32,14 @@ class PasteLinkViewModel @Inject constructor(
     private val preferencesRepository: UserPreferencesRepository,
     private val youtubeDlEngine: YoutubeDlEngine,
     private val savedLinksRepository: SavedLinksRepository,
+    private val analysisManager: MetadataAnalysisManager,
     downloadDao: DownloadDao,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PasteLinkUiState())
     val uiState: StateFlow<PasteLinkUiState> = _uiState.asStateFlow()
+
+    val backgroundAnalyses: StateFlow<List<AnalysisTask>> = analysisManager.analyses
 
     val themeMode: StateFlow<ThemeMode> = preferencesRepository.preferencesFlow
         .map { it.themeMode }
@@ -167,6 +172,24 @@ class PasteLinkViewModel @Inject constructor(
             }
             onSaved()
         }
+    }
+
+    fun onAnalyzeAllDetected() {
+        val urls = _uiState.value.detectedLinks.map { it.normalizedUrl }
+        if (urls.isEmpty()) return
+        analysisManager.startBatchAnalysis(urls)
+        onClearInput()
+        _uiState.update {
+            it.copy(userMessage = "${urls.size} vídeo(s) em análise simultânea")
+        }
+    }
+
+    fun onDismissBackgroundAnalysis(id: String) {
+        analysisManager.dismissAnalysis(id)
+    }
+
+    fun onClearFinishedAnalyses() {
+        analysisManager.clearFinished()
     }
 
     fun onToggleQuickTheme(currentlyDark: Boolean) {

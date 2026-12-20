@@ -52,9 +52,23 @@ class DownloadQueueManager @Inject constructor(
         isAudioOnly: Boolean,
         estimatedBytes: Long,
         forceWifiOnly: Boolean? = null,
+        destinationModeOverride: com.example.domain.model.DownloadDestinationMode? = null,
+        customTreeUriOverride: String? = null,
+        customFolderLabelOverride: String? = null,
     ): Long {
         val prefs = preferencesRepository.preferencesFlow.first()
         val wifiOnly = forceWifiOnly ?: prefs.wifiOnly
+        val destMode = destinationModeOverride ?: prefs.downloadDestinationMode
+        val treeUri = if (destMode == com.example.domain.model.DownloadDestinationMode.CUSTOM_FOLDER) {
+            customTreeUriOverride?.ifBlank { null } ?: prefs.customDownloadTreeUri.ifBlank { null }
+        } else {
+            null
+        }
+        val folderLabel = if (destMode == com.example.domain.model.DownloadDestinationMode.CUSTOM_FOLDER) {
+            customFolderLabelOverride?.ifBlank { null } ?: prefs.customDownloadFolderLabel.ifBlank { null }
+        } else {
+            null
+        }
 
         val id = downloadDao.insert(
             DownloadEntity(
@@ -71,6 +85,9 @@ class DownloadQueueManager @Inject constructor(
                 estimatedBytes = estimatedBytes,
                 status = DownloadStatus.QUEUED.name,
                 wifiOnly = wifiOnly,
+                destinationMode = destMode.name,
+                customTreeUri = treeUri,
+                customFolderLabel = folderLabel,
             ),
         )
         scheduleWorker(id, wifiOnly)
@@ -111,6 +128,10 @@ class DownloadQueueManager @Inject constructor(
 
     suspend fun redownloadFromHistory(downloadId: Long) {
         val entity = downloadDao.getById(downloadId) ?: return
+        val destMode = runCatching {
+            com.example.domain.model.DownloadDestinationMode.valueOf(entity.destinationMode)
+        }.getOrDefault(com.example.domain.model.DownloadDestinationMode.MOVIES)
+
         enqueueDownload(
             url = entity.url,
             title = entity.title,
@@ -124,6 +145,9 @@ class DownloadQueueManager @Inject constructor(
             isAudioOnly = entity.isAudioOnly,
             estimatedBytes = entity.estimatedBytes,
             forceWifiOnly = entity.wifiOnly,
+            destinationModeOverride = destMode,
+            customTreeUriOverride = entity.customTreeUri,
+            customFolderLabelOverride = entity.customFolderLabel,
         )
     }
 

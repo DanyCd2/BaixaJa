@@ -75,6 +75,8 @@ import com.example.domain.model.SupportedPlatform
 import com.example.domain.model.ThemeMode
 import com.example.domain.util.LinkValidationFeedback
 import com.example.domain.util.ValidationSeverity
+import com.example.service.AnalysisTask
+import com.example.ui.components.BackgroundAnalysesTray
 import com.example.ui.components.ClipboardSuggestionBanner
 import com.example.ui.components.DetectedLinkCard
 import com.example.ui.components.accentTint
@@ -98,6 +100,11 @@ fun PasteLinkScreen(
     onUserMessageShown: () -> Unit,
     modifier: Modifier = Modifier,
     onApplySuggestedLinkFix: () -> Unit = {},
+    backgroundAnalyses: List<AnalysisTask> = emptyList(),
+    onAnalyzeAllParallel: () -> Unit = {},
+    onOpenAnalysisTask: (AnalysisTask) -> Unit = { onAnalyzeSingleUrl(it.url) },
+    onDismissAnalysisTask: (String) -> Unit = {},
+    onClearFinishedAnalyses: () -> Unit = {},
 ) {
     val haptic = LocalHapticFeedback.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -222,6 +229,17 @@ fun PasteLinkScreen(
                 }
             }
 
+            if (backgroundAnalyses.isNotEmpty()) {
+                item {
+                    BackgroundAnalysesTray(
+                        analyses = backgroundAnalyses,
+                        onOpenTask = onOpenAnalysisTask,
+                        onDismissTask = onDismissAnalysisTask,
+                        onClearFinished = onClearFinishedAnalyses,
+                    )
+                }
+            }
+
             item {
                 val latestLinks = androidx.compose.runtime.rememberUpdatedState(uiState.detectedLinks)
                 LinkInputComposerCard(
@@ -238,6 +256,10 @@ fun PasteLinkScreen(
                         onPasteFromClipboard()
                     },
                     onClearClick = onClearInput,
+                    onAnalyzeAllParallel = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onAnalyzeAllParallel()
+                    },
                     onPrimaryAction = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         val links = latestLinks.value
@@ -411,6 +433,7 @@ private fun LinkInputComposerCard(
     onApplyFixClick: () -> Unit,
     onPasteClick: () -> Unit,
     onClearClick: () -> Unit,
+    onAnalyzeAllParallel: () -> Unit,
     onPrimaryAction: () -> Unit,
 ) {
     Surface(
@@ -499,33 +522,75 @@ private fun LinkInputComposerCard(
                 )
             }
 
-            Button(
-                onClick = onPrimaryAction,
-                enabled = detectedCount > 0,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .testTag("analyze_video_button"),
-                shape = MaterialTheme.shapes.medium,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-            ) {
-                Icon(
-                    imageVector = if (detectedCount > 1) Icons.Outlined.BookmarkAdded else Icons.Rounded.Search,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(modifier = Modifier.size(8.dp))
-                Text(
-                    text = if (detectedCount > 1) {
-                        stringResource(R.string.btn_analyze_multiple, detectedCount)
-                    } else {
-                        stringResource(R.string.btn_analyze_single)
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                )
+            if (detectedCount > 1) {
+                Button(
+                    onClick = onAnalyzeAllParallel,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("analyze_all_parallel_button"),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(R.string.btn_analyze_all_parallel, detectedCount),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+
+                FilledTonalButton(
+                    onClick = onPrimaryAction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("analyze_video_button"),
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.BookmarkAdded,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(R.string.btn_analyze_multiple, detectedCount),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            } else {
+                Button(
+                    onClick = onPrimaryAction,
+                    enabled = detectedCount > 0,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("analyze_video_button"),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(R.string.btn_analyze_single),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
             }
         }
     }

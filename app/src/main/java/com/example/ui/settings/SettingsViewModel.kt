@@ -89,6 +89,28 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferencesRepository.setConcurrentFragments(count) }
     }
 
+    fun setDownloadDestinationMode(mode: com.example.domain.model.DownloadDestinationMode) {
+        viewModelScope.launch {
+            preferencesRepository.setDownloadDestination(mode = mode)
+            val label = com.example.data.util.SafFolderHelper.destinationDisplayName(
+                mode = mode,
+                customFolderLabel = preferences.value.customDownloadFolderLabel,
+            )
+            _feedback.update { it.copy(message = "Destino atualizado: $label") }
+        }
+    }
+
+    fun setCustomDownloadFolder(treeUri: String, label: String) {
+        viewModelScope.launch {
+            preferencesRepository.setDownloadDestination(
+                mode = com.example.domain.model.DownloadDestinationMode.CUSTOM_FOLDER,
+                customTreeUri = treeUri,
+                customFolderLabel = label,
+            )
+            _feedback.update { it.copy(message = "Destino atualizado: $label") }
+        }
+    }
+
     fun updateYoutubeDlNow() {
         viewModelScope.launch {
             val message = when (val result = youtubeDlEngine.updateYoutubeDl()) {

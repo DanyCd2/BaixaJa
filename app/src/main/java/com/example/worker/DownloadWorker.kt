@@ -14,12 +14,14 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.example.MainActivity
 import com.example.R
+import com.example.data.engine.MetadataInfoCache
 import com.example.data.engine.YoutubeDlEngine
 import com.example.data.local.dao.DownloadDao
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.DataUsageRepository
 import com.example.data.util.MediaStoreSaver
 import com.example.data.util.NetworkMonitor
+import com.example.domain.model.DownloadDestinationMode
 import com.example.domain.model.DownloadStatus
 import com.example.domain.util.Formatters
 import com.example.domain.util.MetadataParser
@@ -39,6 +41,7 @@ class DownloadWorker @AssistedInject constructor(
     @Assisted workerParams: WorkerParameters,
     private val downloadDao: DownloadDao,
     private val youtubeDlEngine: YoutubeDlEngine,
+    private val metadataInfoCache: MetadataInfoCache,
     private val mediaStoreSaver: MediaStoreSaver,
     private val dataUsageRepository: DataUsageRepository,
     private val preferencesRepository: UserPreferencesRepository,
@@ -64,13 +67,22 @@ class DownloadWorker @AssistedInject constructor(
         val processId = "dl_$downloadId"
         val tempDir = File(appContext.filesDir, "downloads/$downloadId")
         val notifId = notificationIdFor(downloadId)
+        val cachedInfo = metadataInfoCache.getFresh(entity.url)
 
-        downloadDao.updateStatus(downloadId, DownloadStatus.DOWNLOADING.name, null)
+        val startupLabel = if (cachedInfo != null) "A iniciar rápido…" else "A ligar ao servidor…"
+        downloadDao.updateProgress(
+            id = downloadId,
+            progress = entity.progressPercent,
+            downloadedBytes = entity.downloadedBytes,
+            speedText = startupLabel,
+            etaSeconds = -1L,
+            status = DownloadStatus.DOWNLOADING.name,
+        )
         val foregroundOk = runCatching {
-            setForeground(createForegroundInfo(notifId, downloadId, entity.title, 0, "Iniciando…"))
+            setForeground(createForegroundInfo(notifId, downloadId, entity.title, 0, startupLabel))
         }.isSuccess
         if (!foregroundOk) {
-            updateProgressNotification(notifId, downloadId, entity.title, 0, "Iniciando…")
+            updateProgressNotification(notifId, downloadId, entity.title, 0, startupLabel)
         }
 
         var lastDbUpdate = 0L
@@ -125,19 +137,38 @@ class DownloadWorker @AssistedInject constructor(
                 formatSelector = entity.formatSelector,
                 isAudioOnly = entity.isAudioOnly,
                 concurrentFragments = prefs.concurrentFragments,
+                extractorArgs = cachedInfo?.extractorArgs,
+                infoJsonFile = cachedInfo?.infoJsonFile,
                 onProgress = progressHandler,
             )
 
             if (initialAttempt.isFailure && !isStopped) {
                 val errMsg = initialAttempt.exceptionOrNull()?.message.orEmpty().lowercase()
+                val usedCache = cachedInfo != null
                 val isFfmpegIssue = "ffmpeg" in errMsg || "ffprobe" in errMsg ||
                     "postprocessing" in errMsg || "audio conversion" in errMsg
                 val isYouTubeClientIssue = youtubeDlEngine.isYouTubeUrl(entity.url) && (
-                    "403" in errMsg || "not a bot" in errMsg || "sign in to confirm" in errMsg ||
-                        "requested format" in errMsg
+                    "403" in errMsg || "410" in errMsg || "not a bot" in errMsg ||
+                        "sign in to confirm" in errMsg || "requested format" in errMsg
                     )
 
                 when {
+                    usedCache && !isFfmpegIssue -> {
+                        // Cached signed stream URLs may expire; fall back cleanly to live extraction.
+                        metadataInfoCache.invalidate(entity.url)
+                        youtubeDlEngine.downloadMedia(
+                            processId = processId,
+                            url = entity.url,
+                            outputDir = tempDir,
+                            formatSelector = entity.formatSelector,
+                            isAudioOnly = entity.isAudioOnly,
+                            concurrentFragments = prefs.concurrentFragments,
+                            allowFfmpegPostProcess = youtubeDlEngine.isFfmpegReady(),
+                            extractorArgs = cachedInfo.extractorArgs,
+                            infoJsonFile = null,
+                            onProgress = progressHandler,
+                        )
+                    }
                     isFfmpegIssue -> {
                         youtubeDlEngine.downloadMedia(
                             processId = processId,
@@ -147,6 +178,7 @@ class DownloadWorker @AssistedInject constructor(
                             isAudioOnly = entity.isAudioOnly,
                             concurrentFragments = prefs.concurrentFragments,
                             allowFfmpegPostProcess = false,
+                            infoJsonFile = null,
                             onProgress = progressHandler,
                         )
                     }
@@ -160,6 +192,7 @@ class DownloadWorker @AssistedInject constructor(
                             concurrentFragments = prefs.concurrentFragments,
                             allowFfmpegPostProcess = youtubeDlEngine.isFfmpegReady(),
                             extractorArgs = "youtube:player_client=android_vr,android",
+                            infoJsonFile = null,
                             onProgress = progressHandler,
                         )
                     }
@@ -200,28 +233,39 @@ class DownloadWorker @AssistedInject constructor(
 
         return downloadResult.fold(
             onSuccess = { downloadedFile ->
-                val saveRes = mediaStoreSaver.saveFileToGallery(
+                val destinationMode = runCatching {
+                    DownloadDestinationMode.valueOf(entity.destinationMode)
+                }.getOrDefault(prefs.downloadDestinationMode)
+                val targetTreeUri = entity.customTreeUri ?: prefs.customDownloadTreeUri.ifBlank { null }
+
+                val saveRes = mediaStoreSaver.saveFileToDestination(
                     sourceFile = downloadedFile,
                     desiredTitle = entity.title,
                     isAudioOnly = entity.isAudioOnly,
+                    destinationMode = destinationMode,
+                    customTreeUri = targetTreeUri,
                 )
                 saveRes.fold(
-                    onSuccess = { (mediaUri, finalBytes) ->
+                    onSuccess = { saved ->
                         tempDir.deleteRecursively()
-                        dataUsageRepository.addDownloadedBytes(finalBytes)
+                        dataUsageRepository.addDownloadedBytes(saved.bytes)
                         downloadDao.markCompleted(
                             id = downloadId,
-                            mediaUri = mediaUri.toString(),
-                            finalBytes = finalBytes,
+                            mediaUri = saved.uri.toString(),
+                            finalBytes = saved.bytes,
                         )
-                        showCompletedNotification(notifId, entity.title)
+                        showCompletedNotification(
+                            notifId = notifId,
+                            title = entity.title,
+                            fallbackUsed = saved.usedFallbackToDefault,
+                        )
                         Result.success()
                     },
                     onFailure = { err ->
                         downloadDao.updateStatus(
                             downloadId,
                             DownloadStatus.ERROR.name,
-                            err.localizedMessage ?: "Erro ao salvar na galeria",
+                            err.localizedMessage ?: "Erro ao salvar arquivo",
                         )
                         Result.failure()
                     },
@@ -344,7 +388,11 @@ class DownloadWorker @AssistedInject constructor(
         manager.notify(notifId, notif)
     }
 
-    private fun showCompletedNotification(notifId: Int, title: String) {
+    private fun showCompletedNotification(
+        notifId: Int,
+        title: String,
+        fallbackUsed: Boolean = false,
+    ) {
         val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
         val openIntent = PendingIntent.getActivity(
             appContext,
@@ -352,10 +400,15 @@ class DownloadWorker @AssistedInject constructor(
             Intent(appContext, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val contentText = if (fallbackUsed) {
+            "$title (salvo em Movies/BaixaJá — pasta personalizada indisponível)"
+        } else {
+            title
+        }
         val notif = NotificationCompat.Builder(appContext, DownloadServiceConstants.NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("Concluído")
-            .setContentText(title)
+            .setContentText(contentText)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .build()

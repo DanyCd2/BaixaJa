@@ -51,6 +51,13 @@ import com.example.domain.model.ThemeMode
 import com.example.domain.util.Formatters
 import kotlin.math.roundToInt
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import com.example.data.util.SafFolderHelper
+import com.example.domain.model.DownloadDestinationMode
+
 @Composable
 fun SettingsScreen(
     preferences: UserPreferences,
@@ -66,12 +73,23 @@ fun SettingsScreen(
     onSetDefaultQuality: (DefaultQualityMode) -> Unit,
     onSetMaxConcurrentDownloads: (Int) -> Unit,
     onSetConcurrentFragments: (Int) -> Unit,
+    onSetDestinationMode: (DownloadDestinationMode) -> Unit = {},
+    onSetCustomFolder: (String, String) -> Unit = { _, _ -> },
     onUpdateEngineClicked: () -> Unit,
     onRefreshStorage: () -> Unit,
     onMessageShown: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val label = SafFolderHelper.persistAndLabelFolder(context, uri)
+            onSetCustomFolder(uri.toString(), label)
+        }
+    }
 
     LaunchedEffect(Unit) { onRefreshStorage() }
 
@@ -246,36 +264,74 @@ fun SettingsScreen(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Folder,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Column {
-                            Text(
-                                text = stringResource(R.string.settings_save_folder),
-                                style = MaterialTheme.typography.titleSmall,
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
                             )
-                            Text(
-                                text = stringResource(R.string.settings_save_folder_value),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (feedback.freeStorageLabel.isNotBlank()) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = stringResource(
-                                        R.string.settings_storage_free,
-                                        feedback.freeStorageLabel,
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.secondary,
+                                    text = stringResource(R.string.dest_section_title),
+                                    style = MaterialTheme.typography.titleSmall,
                                 )
+                                Text(
+                                    text = SafFolderHelper.destinationDisplayName(
+                                        mode = preferences.downloadDestinationMode,
+                                        customFolderLabel = preferences.customDownloadFolderLabel,
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (feedback.freeStorageLabel.isNotBlank()) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.settings_storage_free,
+                                            feedback.freeStorageLabel,
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                    )
+                                }
                             }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilterChip(
+                                selected = preferences.downloadDestinationMode == DownloadDestinationMode.MOVIES,
+                                onClick = { onSetDestinationMode(DownloadDestinationMode.MOVIES) },
+                                label = { Text(stringResource(R.string.dest_mode_movies), maxLines = 1) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("dest_chip_movies"),
+                            )
+                            FilterChip(
+                                selected = preferences.downloadDestinationMode == DownloadDestinationMode.DOWNLOADS,
+                                onClick = { onSetDestinationMode(DownloadDestinationMode.DOWNLOADS) },
+                                label = { Text(stringResource(R.string.dest_mode_downloads), maxLines = 1) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("dest_chip_downloads"),
+                            )
+                            FilterChip(
+                                selected = preferences.downloadDestinationMode == DownloadDestinationMode.CUSTOM_FOLDER,
+                                onClick = { folderPickerLauncher.launch(null) },
+                                label = { Text(stringResource(R.string.dest_mode_custom), maxLines = 1) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("dest_chip_custom"),
+                            )
                         }
                     }
                 }
