@@ -476,11 +476,17 @@ class BaixaJaRobolectricTest {
         assertEquals("youtube:player_client=android_vr", chainNoCookies.first().extractorArgs)
         assertEquals(true, chainNoCookies.none { it.useCookies })
         assertEquals(true, chainNoCookies.none { it.forceIpv4 })
+        val defaultIdx = chainNoCookies.indexOfFirst { it.extractorArgs == null }
+        val iosIdx = chainNoCookies.indexOfFirst { it.extractorArgs == "youtube:player_client=ios" }
+        val sdklessIdx = chainNoCookies.indexOfFirst { it.extractorArgs == "youtube:player_client=android_sdkless" }
+        assertEquals(true, defaultIdx in 1 until sdklessIdx)
+        assertEquals(true, iosIdx in 1 until sdklessIdx)
 
         val chainWithCookies = engine.buildYouTubeAttemptChain(hasCookies = true)
         assertEquals(false, chainWithCookies.first().useCookies)
-        assertEquals(true, chainWithCookies.last().useCookies)
-        assertEquals(null, chainWithCookies.last().extractorArgs)
+        assertEquals(true, chainWithCookies.any { it.useCookies && it.extractorArgs == null })
+        assertEquals(true, chainWithCookies.any { it.useCookies && it.extractorArgs == "youtube:player_client=web_safari,mweb,web" })
+        assertEquals("youtube:player_client=android_sdkless", chainWithCookies.last().extractorArgs)
 
         assertEquals(false, engine.isDedicatedPlaylistUrl("https://www.youtube.com/watch?v=abc123&list=RDabc123"))
         assertEquals(false, engine.isDedicatedPlaylistUrl("https://youtu.be/abc123?list=PL123"))

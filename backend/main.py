@@ -181,15 +181,13 @@ def _youtube_attempt_chain(
     if has_cookies:
         chain.append(("youtube:player_client=web_safari,mweb,web", True))
     chain.extend([
-        ("youtube:player_client=android_sdkless", False),
-        ("youtube:player_client=tv_embedded", False),
-        ("youtube:player_client=tv_simply", False),
-        ("youtube:player_client=mediaconnect", False),
-        ("youtube:player_client=ios", False),
         (None, False),
+        ("youtube:player_client=ios", False),
+        ("youtube:player_client=tv_embedded", False),
     ])
     if has_cookies:
         chain.append((None, True))
+    chain.append(("youtube:player_client=android_sdkless", False))
     seen = set()
     unique: List[Tuple[Optional[str], bool]] = []
     for item in chain:

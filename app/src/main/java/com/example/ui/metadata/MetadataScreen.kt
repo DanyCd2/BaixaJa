@@ -131,6 +131,16 @@ fun MetadataScreen(
                             Spacer(modifier = Modifier.size(4.dp))
                             Text(stringResource(R.string.analysis_btn_minimize))
                         }
+                    } else if (uiState.loadState is MetadataLoadState.Success) {
+                        IconButton(
+                            onClick = { onLoad(url, true) },
+                            modifier = Modifier.testTag("metadata_refresh_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = stringResource(R.string.metadata_refresh_qualities),
+                            )
+                        }
                     }
                 },
             )

@@ -132,11 +132,14 @@ class MetadataAnalysisManager @Inject constructor(
         val cleanUrl = url.trim()
         require(cleanUrl.isNotBlank()) { "URL vazia" }
 
-        if (!forceReload) {
-            val existing = analyses.value.firstOrNull {
-                it.url == cleanUrl && (it.isActive || it.status is AnalysisStatus.Ready)
+        val existingSameUrl = analyses.value.firstOrNull {
+            it.url == cleanUrl && (it.isActive || it.status is AnalysisStatus.Ready)
+        }
+        if (existingSameUrl != null) {
+            if (forceReload && !existingSameUrl.isActive) {
+                retryAnalysis(existingSameUrl.id)
             }
-            if (existing != null) return existing.id
+            return existingSameUrl.id
         }
 
         val id = UUID.randomUUID().toString()

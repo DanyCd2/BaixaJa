@@ -232,4 +232,5 @@
     <string name="settings_battery_title">Downloads em 2º plano (Bateria)</string>
     <string name="settings_battery_unrestricted">Ativo • Sem restrições de bateria</string>
     <string name="settings_battery_restricted">O sistema pode encerrar ao sair do app — toque para colocar “Sem restrições”</string>
+    <string name="metadata_refresh_qualities">Reanalisar qualidades</string>
 </resources>

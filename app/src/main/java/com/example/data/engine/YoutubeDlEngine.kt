@@ -116,15 +116,13 @@ class YoutubeDlEngine @Inject constructor(
             // Cookie-compatible clients right after android_vr so logged-in sessions rescue bot-checked IPs quickly.
             chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=web_safari,mweb,web", useCookies = true, forceIpv4 = false))
         }
-        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=android_sdkless", useCookies = false, forceIpv4 = false))
-        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=tv_embedded", useCookies = false, forceIpv4 = false))
-        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=tv_simply", useCookies = false, forceIpv4 = false))
-        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=mediaconnect", useCookies = false, forceIpv4 = false))
-        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=ios", useCookies = false, forceIpv4 = false))
         chain.add(YouTubeAttempt(extractorArgs = null, useCookies = false, forceIpv4 = false))
+        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=ios", useCookies = false, forceIpv4 = false))
+        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=tv_embedded", useCookies = false, forceIpv4 = false))
         if (hasCookies) {
             chain.add(YouTubeAttempt(extractorArgs = null, useCookies = true, forceIpv4 = false))
         }
+        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=android_sdkless", useCookies = false, forceIpv4 = false))
         return chain.distinct()
     }
 
