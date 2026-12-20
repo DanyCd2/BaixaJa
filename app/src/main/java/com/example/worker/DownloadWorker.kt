@@ -129,6 +129,7 @@ class DownloadWorker @AssistedInject constructor(
             }
         }
 
+        val isYt = youtubeDlEngine.isYouTubeUrl(entity.url)
         val downloadResult = try {
             val initialAttempt = youtubeDlEngine.downloadMedia(
                 processId = processId,
@@ -139,6 +140,12 @@ class DownloadWorker @AssistedInject constructor(
                 concurrentFragments = prefs.concurrentFragments,
                 extractorArgs = cachedInfo?.extractorArgs,
                 infoJsonFile = cachedInfo?.infoJsonFile,
+                useCookies = if (isYt) {
+                    cachedInfo == null && youtubeDlEngine.lastWinningYouTubeUsesCookies()
+                } else {
+                    true
+                },
+                forceIpv4 = false,
                 onProgress = progressHandler,
             )
 
@@ -147,28 +154,8 @@ class DownloadWorker @AssistedInject constructor(
                 val usedCache = cachedInfo != null
                 val isFfmpegIssue = "ffmpeg" in errMsg || "ffprobe" in errMsg ||
                     "postprocessing" in errMsg || "audio conversion" in errMsg
-                val isYouTubeClientIssue = youtubeDlEngine.isYouTubeUrl(entity.url) && (
-                    "403" in errMsg || "410" in errMsg || "not a bot" in errMsg ||
-                        "sign in to confirm" in errMsg || "requested format" in errMsg
-                    )
 
                 when {
-                    usedCache && !isFfmpegIssue -> {
-                        // Cached signed stream URLs may expire; fall back cleanly to live extraction.
-                        metadataInfoCache.invalidate(entity.url)
-                        youtubeDlEngine.downloadMedia(
-                            processId = processId,
-                            url = entity.url,
-                            outputDir = tempDir,
-                            formatSelector = entity.formatSelector,
-                            isAudioOnly = entity.isAudioOnly,
-                            concurrentFragments = prefs.concurrentFragments,
-                            allowFfmpegPostProcess = youtubeDlEngine.isFfmpegReady(),
-                            extractorArgs = cachedInfo.extractorArgs,
-                            infoJsonFile = null,
-                            onProgress = progressHandler,
-                        )
-                    }
                     isFfmpegIssue -> {
                         youtubeDlEngine.downloadMedia(
                             processId = processId,
@@ -178,11 +165,45 @@ class DownloadWorker @AssistedInject constructor(
                             isAudioOnly = entity.isAudioOnly,
                             concurrentFragments = prefs.concurrentFragments,
                             allowFfmpegPostProcess = false,
+                            extractorArgs = cachedInfo?.extractorArgs,
                             infoJsonFile = null,
+                            useCookies = !isYt,
+                            forceIpv4 = false,
                             onProgress = progressHandler,
                         )
                     }
-                    isYouTubeClientIssue -> {
+                    isYt && !youtubeDlEngine.isNonRetryableError(errMsg) -> {
+                        if (usedCache) {
+                            metadataInfoCache.invalidate(entity.url)
+                        }
+                        val chain = youtubeDlEngine.buildYouTubeAttemptChain(
+                            preferredExtractorArgs = cachedInfo?.extractorArgs,
+                        )
+                        var lastAttemptResult: kotlin.Result<File> = initialAttempt
+                        for (spec in chain) {
+                            if (isStopped) break
+                            val attemptRes = youtubeDlEngine.downloadMedia(
+                                processId = processId,
+                                url = entity.url,
+                                outputDir = tempDir,
+                                formatSelector = entity.formatSelector,
+                                isAudioOnly = entity.isAudioOnly,
+                                concurrentFragments = prefs.concurrentFragments,
+                                allowFfmpegPostProcess = youtubeDlEngine.isFfmpegReady(),
+                                extractorArgs = spec.extractorArgs,
+                                infoJsonFile = null,
+                                useCookies = spec.useCookies,
+                                forceIpv4 = spec.forceIpv4,
+                                onProgress = progressHandler,
+                            )
+                            lastAttemptResult = attemptRes
+                            if (attemptRes.isSuccess) break
+                            if (youtubeDlEngine.isNonRetryableError(attemptRes.exceptionOrNull()?.message)) break
+                        }
+                        lastAttemptResult
+                    }
+                    usedCache -> {
+                        metadataInfoCache.invalidate(entity.url)
                         youtubeDlEngine.downloadMedia(
                             processId = processId,
                             url = entity.url,
@@ -191,8 +212,10 @@ class DownloadWorker @AssistedInject constructor(
                             isAudioOnly = entity.isAudioOnly,
                             concurrentFragments = prefs.concurrentFragments,
                             allowFfmpegPostProcess = youtubeDlEngine.isFfmpegReady(),
-                            extractorArgs = "youtube:player_client=android_vr,android",
+                            extractorArgs = cachedInfo?.extractorArgs,
                             infoJsonFile = null,
+                            useCookies = !isYt,
+                            forceIpv4 = false,
                             onProgress = progressHandler,
                         )
                     }

@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -90,6 +91,10 @@ class MetadataAnalysisManager @Inject constructor(
     // Automatically tune concurrency for low-RAM devices (e.g. Redmi A5) to avoid OS process kills.
     private val maxParallelAnalyses: Int = computeSafeParallelLimit(context)
     private val concurrencySemaphore = Semaphore(permits = maxParallelAnalyses)
+    // Pace YouTube requests to 1 at a time with a brief gap so batch analyses don't trigger IP bot checks.
+    private val youtubeSemaphore = Semaphore(permits = 1)
+    @Volatile
+    private var lastYouTubeRequestMs: Long = 0L
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val recoveredOnce = AtomicBoolean(false)
 
@@ -207,11 +212,21 @@ class MetadataAnalysisManager @Inject constructor(
 
     private fun launchTask(id: String, url: String) {
         val processId = processIdFor(id)
+        val isYouTube = youtubeDlEngine.isYouTubeUrl(url)
         val job = scope.launch {
-            try {
+            suspend fun runAnalysis() {
                 concurrencySemaphore.withPermit {
+                    if (isYouTube) {
+                        val elapsed = System.currentTimeMillis() - lastYouTubeRequestMs
+                        if (elapsed in 0 until YOUTUBE_COOLDOWN_MS) {
+                            delay(YOUTUBE_COOLDOWN_MS - elapsed)
+                        }
+                    }
                     analyzedVideoDao.updateStatus(id = id, status = STATUS_ANALYZING, errorMessage = null)
                     val result = youtubeDlEngine.fetchMetadata(url = url, processId = processId)
+                    if (isYouTube) {
+                        lastYouTubeRequestMs = System.currentTimeMillis()
+                    }
                     result.fold(
                         onSuccess = { metadata ->
                             val encoded = runCatching { json.encodeToString(metadata) }.getOrNull()
@@ -238,6 +253,14 @@ class MetadataAnalysisManager @Inject constructor(
                             }
                         },
                     )
+                }
+            }
+
+            try {
+                if (isYouTube) {
+                    youtubeSemaphore.withPermit { runAnalysis() }
+                } else {
+                    runAnalysis()
                 }
             } catch (_: CancellationException) {
                 youtubeDlEngine.destroyProcess(processId)
@@ -304,6 +327,7 @@ class MetadataAnalysisManager @Inject constructor(
 
         const val INTERRUPTED_MESSAGE = "Análise interrompida ao sair — toque em Retomar"
         const val PAUSED_BY_USER_MESSAGE = "Análise pausada — toque em Retomar"
+        private const val YOUTUBE_COOLDOWN_MS = 700L
 
         fun computeSafeParallelLimit(context: Context): Int {
             return runCatching {

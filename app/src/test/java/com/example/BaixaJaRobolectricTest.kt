@@ -472,4 +472,24 @@ class BaixaJaRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("unified_analysis_card_p1").assertExists()
     }
+
+    @Test
+    fun `youtube attempt chain prioritizes cookieless clients without forcing ipv4`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = com.example.data.engine.YoutubeDlEngine(
+            context = context,
+            cookieStoreHelper = com.example.data.util.CookieStoreHelper(context),
+            metadataInfoCache = com.example.data.engine.MetadataInfoCache(context),
+        )
+
+        val chainNoCookies = engine.buildYouTubeAttemptChain(hasCookies = false)
+        assertEquals("youtube:player_client=android_vr", chainNoCookies.first().extractorArgs)
+        assertEquals(true, chainNoCookies.none { it.useCookies })
+        assertEquals(true, chainNoCookies.none { it.forceIpv4 })
+
+        val chainWithCookies = engine.buildYouTubeAttemptChain(hasCookies = true)
+        assertEquals(false, chainWithCookies.first().useCookies)
+        assertEquals(true, chainWithCookies.last().useCookies)
+        assertEquals(null, chainWithCookies.last().extractorArgs)
+    }
 }

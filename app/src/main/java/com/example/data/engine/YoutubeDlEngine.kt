@@ -10,6 +10,7 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,6 +40,12 @@ data class DownloadProgressSnapshot(
     val speedText: String,
 )
 
+data class YouTubeAttempt(
+    val extractorArgs: String?,
+    val useCookies: Boolean,
+    val forceIpv4: Boolean = false,
+)
+
 class DrmProtectedException(message: String) : IllegalStateException(message)
 
 @Singleton
@@ -54,6 +61,9 @@ class YoutubeDlEngine @Inject constructor(
     private val _isUpdating = MutableStateFlow(false)
     val isUpdating: StateFlow<Boolean> = _isUpdating.asStateFlow()
 
+    @Volatile
+    private var lastWinningYouTubeAttempt: YouTubeAttempt? = null
+
     private val speedRegex = Regex("""at\s+([0-9.]+[KMGTP]?i?B/s)""", RegexOption.IGNORE_CASE)
 
     fun isFfmpegReady(): Boolean = (_engineState.value as? EngineState.Ready)?.ffmpegReady == true
@@ -61,6 +71,46 @@ class YoutubeDlEngine @Inject constructor(
     fun isYouTubeUrl(url: String): Boolean {
         val lower = url.lowercase()
         return lower.contains("youtube.com") || lower.contains("youtu.be/")
+    }
+
+    fun hasSavedCookies(): Boolean = cookieStoreHelper.getCookiesFilePathOrNull() != null
+
+    fun lastWinningYouTubeUsesCookies(): Boolean = lastWinningYouTubeAttempt?.useCookies == true
+
+    /**
+     * Ordered chain that favors cookie-less YouTube mobile/TV clients first so users
+     * do not need to log in, and never forces IPv4 by default (which traps mobile users
+     * behind shared CGNAT IPv4 addresses frequently flagged by YouTube).
+     */
+    fun buildYouTubeAttemptChain(
+        preferredExtractorArgs: String? = null,
+        hasCookies: Boolean = hasSavedCookies(),
+    ): List<YouTubeAttempt> {
+        val chain = mutableListOf<YouTubeAttempt>()
+        if (!preferredExtractorArgs.isNullOrBlank()) {
+            chain.add(YouTubeAttempt(extractorArgs = preferredExtractorArgs, useCookies = false, forceIpv4 = false))
+        }
+        lastWinningYouTubeAttempt?.let { chain.add(it) }
+        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=android_vr", useCookies = false, forceIpv4 = false))
+        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=tv_simply,default,-tv", useCookies = false, forceIpv4 = false))
+        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=android,ios,mweb", useCookies = false, forceIpv4 = false))
+        chain.add(YouTubeAttempt(extractorArgs = null, useCookies = false, forceIpv4 = false))
+        if (hasCookies) {
+            chain.add(YouTubeAttempt(extractorArgs = null, useCookies = true, forceIpv4 = false))
+        }
+        return chain.distinct()
+    }
+
+    fun isNonRetryableError(rawMessage: String?): Boolean {
+        val lower = rawMessage.orEmpty().lowercase()
+        return "drm" in lower || "widevine" in lower || "fairplay" in lower ||
+            "members-only" in lower || "join this channel" in lower ||
+            "in your country" in lower || "geo-restricted" in lower ||
+            "blocked it in your country" in lower ||
+            "unable to resolve" in lower || "name or service not known" in lower ||
+            "no address associated" in lower ||
+            "video unavailable" in lower || "has been removed" in lower ||
+            "deleted" in lower || "does not exist" in lower
     }
 
     suspend fun initialize(autoUpdate: Boolean = false) {
@@ -144,31 +194,35 @@ class YoutubeDlEngine @Inject constructor(
             )
         }
 
-        val clientChain: List<String?> = if (isYouTubeUrl(url)) {
-            listOf(
-                null,
-                "youtube:player_client=android_vr,android",
-                "youtube:player_client=tv_embedded,mweb,ios",
-            )
+        val isYt = isYouTubeUrl(url)
+        val attemptChain: List<YouTubeAttempt> = if (isYt) {
+            buildYouTubeAttemptChain()
         } else {
-            listOf(null)
+            listOf(YouTubeAttempt(extractorArgs = null, useCookies = true, forceIpv4 = false))
         }
 
         var lastError: Throwable? = null
-        for (extractorArgs in clientChain) {
+        for ((index, spec) in attemptChain.withIndex()) {
+            if (isYt && index > 0) {
+                delay(450L)
+            }
             val attempt = runCatching {
                 val request = YoutubeDLRequest(url).apply {
                     addOption("--dump-single-json")
                     addOption("--no-warnings")
                     addOption("--flat-playlist")
-                    addOption("--force-ipv4")
+                    if (spec.forceIpv4) {
+                        addOption("--force-ipv4")
+                    }
                     addOption("--socket-timeout", "15")
                     addOption("--retries", "2")
-                    if (extractorArgs != null) {
-                        addOption("--extractor-args", extractorArgs)
+                    if (spec.extractorArgs != null) {
+                        addOption("--extractor-args", spec.extractorArgs)
                     }
-                    cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
-                        addOption("--cookies", path)
+                    if (spec.useCookies) {
+                        cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
+                            addOption("--cookies", path)
+                        }
                     }
                 }
                 val response = if (!processId.isNullOrBlank()) {
@@ -191,11 +245,14 @@ class YoutubeDlEngine @Inject constructor(
                         "Este vídeo possui proteção DRM e não pode ser baixado.",
                     )
                 }
+                if (isYt) {
+                    lastWinningYouTubeAttempt = spec
+                }
                 if (!metadata.isPlaylist) {
                     metadataInfoCache.put(
                         url = url,
                         rawJson = jsonOutput,
-                        extractorArgs = extractorArgs,
+                        extractorArgs = spec.extractorArgs,
                     )
                 }
                 metadata
@@ -210,7 +267,10 @@ class YoutubeDlEngine @Inject constructor(
                 throw err
             }
             lastError = err
-            Log.w(TAG, "Tentativa de metadados falhou (client=$extractorArgs): ${err?.message}")
+            Log.w(TAG, "Tentativa de metadados falhou (client=${spec.extractorArgs}, cookies=${spec.useCookies}): ${err?.message}")
+            if (isNonRetryableError(err?.message)) {
+                break
+            }
         }
 
         Result.failure(
@@ -231,6 +291,8 @@ class YoutubeDlEngine @Inject constructor(
         allowFfmpegPostProcess: Boolean = isFfmpegReady(),
         extractorArgs: String? = null,
         infoJsonFile: File? = null,
+        useCookies: Boolean = !isYouTubeUrl(url),
+        forceIpv4: Boolean = false,
         onProgress: (DownloadProgressSnapshot) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         if (_engineState.value !is EngineState.Ready) {
@@ -258,7 +320,9 @@ class YoutubeDlEngine @Inject constructor(
                 addOption("--no-playlist")
                 addOption("--continue")
                 addOption("--no-warnings")
-                addOption("--force-ipv4")
+                if (forceIpv4) {
+                    addOption("--force-ipv4")
+                }
                 addOption("--buffer-size", "16K")
                 addOption("--http-chunk-size", "10M")
                 addOption("--socket-timeout", "20")
@@ -289,8 +353,10 @@ class YoutubeDlEngine @Inject constructor(
                     }
                 }
 
-                cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
-                    addOption("--cookies", path)
+                if (useCookies) {
+                    cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
+                        addOption("--cookies", path)
+                    }
                 }
             }
 
