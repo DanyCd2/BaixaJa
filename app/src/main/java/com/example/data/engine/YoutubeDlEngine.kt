@@ -59,6 +59,7 @@ class YoutubeDlEngine @Inject constructor(
     @ApplicationContext private val context: Context,
     private val cookieStoreHelper: CookieStoreHelper,
     private val metadataInfoCache: MetadataInfoCache,
+    private val innertubeFallback: YouTubeInnertubeFallback = YouTubeInnertubeFallback(),
 ) {
     private val initMutex = Mutex()
     private val _engineState = MutableStateFlow<EngineState>(EngineState.Idle)
@@ -111,8 +112,15 @@ class YoutubeDlEngine @Inject constructor(
         }
         lastWinningYouTubeAttempt?.let { chain.add(it) }
         chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=android_vr", useCookies = false, forceIpv4 = false))
-        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=tv_simply,default,-tv", useCookies = false, forceIpv4 = false))
-        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=android,ios,mweb", useCookies = false, forceIpv4 = false))
+        if (hasCookies) {
+            // Cookie-compatible clients right after android_vr so logged-in sessions rescue bot-checked IPs quickly.
+            chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=web_safari,mweb,web", useCookies = true, forceIpv4 = false))
+        }
+        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=android_sdkless", useCookies = false, forceIpv4 = false))
+        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=tv_embedded", useCookies = false, forceIpv4 = false))
+        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=tv_simply", useCookies = false, forceIpv4 = false))
+        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=mediaconnect", useCookies = false, forceIpv4 = false))
+        chain.add(YouTubeAttempt(extractorArgs = "youtube:player_client=ios", useCookies = false, forceIpv4 = false))
         chain.add(YouTubeAttempt(extractorArgs = null, useCookies = false, forceIpv4 = false))
         if (hasCookies) {
             chain.add(YouTubeAttempt(extractorArgs = null, useCookies = true, forceIpv4 = false))
@@ -222,6 +230,7 @@ class YoutubeDlEngine @Inject constructor(
         }
 
         var lastError: Throwable? = null
+        var sawBotCheck = false
         for ((index, spec) in attemptChain.withIndex()) {
             if (isYt && index > 0) {
                 delay(350L)
@@ -315,15 +324,40 @@ class YoutubeDlEngine @Inject constructor(
                 throw err
             }
             lastError = err
+            val errLower = err?.message.orEmpty().lowercase()
+            if ("not a bot" in errLower || "sign in to confirm" in errLower || "anti-robô" in errLower) {
+                sawBotCheck = true
+            }
             Log.w(TAG, "Tentativa de metadados falhou (client=${spec.extractorArgs}, cookies=${spec.useCookies}): ${err?.message}")
             if (isNonRetryableError(err?.message)) {
                 break
             }
         }
 
+        if (isYt && !isPlaylistUrl && !isNonRetryableError(lastError?.message)) {
+            val fallbackRes = innertubeFallback.fetchMetadataAndRawJson(url)
+            fallbackRes.onSuccess { (metadata, rawJson) ->
+                metadataInfoCache.put(
+                    url = url,
+                    rawJson = rawJson,
+                    extractorArgs = null,
+                )
+                return@withContext Result.success(metadata)
+            }
+            val fbErr = fallbackRes.exceptionOrNull()?.message.orEmpty().lowercase()
+            if ("not a bot" in fbErr || "sign in to confirm" in fbErr || "anti-robô" in fbErr) {
+                sawBotCheck = true
+            }
+        }
+
+        val finalErrorText = if (sawBotCheck) {
+            "Sign in to confirm you're not a bot"
+        } else {
+            lastError?.message
+        }
         Result.failure(
             IllegalStateException(
-                MetadataParser.classifyError(url, lastError?.message),
+                MetadataParser.classifyError(url, finalErrorText),
                 lastError,
             ),
         )

@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -502,5 +503,207 @@ class BaixaJaRobolectricTest {
         )
         assertEquals(null, com.example.data.engine.RemoteServerClient.normalizeBaseUrl("   "))
         assertEquals(null, com.example.data.engine.RemoteServerClient.normalizeBaseUrl("ftp://example.com"))
+    }
+
+    @Test
+    fun `settings screen hides placeholders and shows connected card with disconnect when connected`() {
+        var disconnectedClicked = false
+        val prefsHolder = androidx.compose.runtime.mutableStateOf(
+            com.example.data.preferences.UserPreferences(
+                remoteServerConnected = false,
+                remoteServerUrl = "",
+            ),
+        )
+
+        composeTestRule.setContent {
+            BaixaJaTheme(themeMode = ThemeMode.LIGHT) {
+                com.example.ui.settings.SettingsScreen(
+                    preferences = prefsHolder.value,
+                    dataUsage = com.example.domain.model.DataUsageSummary(),
+                    engineState = EngineState.Ready("2026.12.01", true),
+                    isUpdatingEngine = false,
+                    feedback = com.example.ui.settings.SettingsFeedback(freeStorageLabel = "12 GB"),
+                    onOpenWhatsAppStatus = {},
+                    onOpenBrowser = {},
+                    onSetThemeMode = {},
+                    onSetWifiOnly = {},
+                    onSetRememberQuality = {},
+                    onSetDefaultQuality = {},
+                    onSetMaxConcurrentDownloads = {},
+                    onSetConcurrentFragments = {},
+                    onDisconnectRemoteServer = { disconnectedClicked = true },
+                    onUpdateEngineClicked = {},
+                    onRefreshStorage = {},
+                    onMessageShown = {},
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_list").performScrollToKey("remote_server_section")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("remote_server_url_field").performScrollTo().assertExists()
+        composeTestRule.onNodeWithTag("remote_server_apikey_field").performScrollTo().assertExists()
+        composeTestRule.onNodeWithTag("remote_server_test_button").performScrollTo().assertExists()
+        composeTestRule.onNodeWithTag("remote_server_connected_card").assertDoesNotExist()
+
+        composeTestRule.runOnIdle {
+            prefsHolder.value = com.example.data.preferences.UserPreferences(
+                useRemoteServer = true,
+                remoteServerConnected = true,
+                remoteServerUrl = "https://baixaja-server.onrender.com",
+                remoteServerApiKey = "secret123",
+                remoteServerInfo = "yt-dlp 2025.03.31 • FFmpeg OK",
+            )
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_list").performScrollToKey("remote_server_section")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("remote_server_url_field").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("remote_server_apikey_field").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("remote_server_test_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("remote_server_connected_card").performScrollTo().assertExists()
+        composeTestRule.onNodeWithText("Conectado").assertExists()
+        composeTestRule.onNodeWithText("https://baixaja-server.onrender.com").assertExists()
+        composeTestRule.onNodeWithText("yt-dlp 2025.03.31 • FFmpeg OK").assertExists()
+        composeTestRule.onNodeWithTag("remote_server_retest_button").performScrollTo().assertExists()
+        composeTestRule.onNodeWithTag("remote_server_disconnect_button").performScrollTo().performClick()
+        assertEquals(true, disconnectedClicked)
+    }
+
+    @Test
+    fun `user preferences repository persists remote server connection state`() = runTest {
+        val tempFile = java.io.File.createTempFile("baixaja_prefs_test", ".preferences_pb")
+        tempFile.deleteOnExit()
+        val dataStore = androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { tempFile },
+        )
+        val repo = com.example.data.preferences.UserPreferencesRepository(dataStore)
+
+        repo.saveRemoteServerConnected(
+            url = "https://baixaja-server.onrender.com",
+            apiKey = "chave-teste",
+            info = "yt-dlp 2025.03.31 • FFmpeg OK",
+        )
+        val connectedPrefs = repo.preferencesFlow.first()
+        assertEquals(true, connectedPrefs.remoteServerConnected)
+        assertEquals(true, connectedPrefs.useRemoteServer)
+        assertEquals("https://baixaja-server.onrender.com", connectedPrefs.remoteServerUrl)
+        assertEquals("chave-teste", connectedPrefs.remoteServerApiKey)
+        assertEquals("yt-dlp 2025.03.31 • FFmpeg OK", connectedPrefs.remoteServerInfo)
+
+        repo.disconnectRemoteServer()
+        val disconnectedPrefs = repo.preferencesFlow.first()
+        assertEquals(false, disconnectedPrefs.remoteServerConnected)
+        assertEquals(false, disconnectedPrefs.useRemoteServer)
+        assertEquals("", disconnectedPrefs.remoteServerInfo)
+        assertEquals("https://baixaja-server.onrender.com", disconnectedPrefs.remoteServerUrl)
+    }
+
+    @Test
+    fun `youtube innertube fallback extracts ids and converts player json into playable formats`() {
+        val fallback = com.example.data.engine.YouTubeInnertubeFallback()
+        assertEquals(
+            "SzYmBv5-E0s",
+            com.example.data.engine.YouTubeInnertubeFallback.extractVideoId("https://youtu.be/SzYmBv5-E0s?si=HivOqu53kgzrX8Dt"),
+        )
+        assertEquals(
+            "PGJCIcdGavk",
+            com.example.data.engine.YouTubeInnertubeFallback.extractVideoId("https://www.youtube.com/shorts/PGJCIcdGavk"),
+        )
+
+        val playerJson = org.json.JSONObject(
+            """
+            {
+              "playabilityStatus": {"status": "OK"},
+              "videoDetails": {
+                "videoId": "SzYmBv5-E0s",
+                "title": "Video Teste Innertube",
+                "author": "Canal Teste",
+                "lengthSeconds": "125",
+                "viewCount": "4500",
+                "thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/vi/SzYmBv5-E0s/hqdefault.jpg", "width": 480}]}
+              },
+              "streamingData": {
+                "formats": [
+                  {
+                    "itag": 18,
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=18",
+                    "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                    "width": 640,
+                    "height": 360,
+                    "fps": 30,
+                    "bitrate": 520000,
+                    "contentLength": "8000000"
+                  }
+                ],
+                "adaptiveFormats": [
+                  {
+                    "itag": 136,
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=136",
+                    "mimeType": "video/mp4; codecs=\"avc1.4d401f\"",
+                    "width": 1280,
+                    "height": 720,
+                    "fps": 30,
+                    "bitrate": 1800000,
+                    "contentLength": "22000000"
+                  },
+                  {
+                    "itag": 140,
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=140",
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                    "bitrate": 128000,
+                    "contentLength": "2000000"
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+
+        val rawObj = fallback.buildYtDlpCompatibleJson(
+            requestedUrl = "https://youtu.be/SzYmBv5-E0s",
+            videoId = "SzYmBv5-E0s",
+            playerJson = playerJson,
+            userAgent = "TestAgent/1.0",
+        )
+        assertNotNull(rawObj)
+        val rawStr = rawObj!!.toString()
+        val meta = com.example.domain.util.MetadataParser.parseJson("https://youtu.be/SzYmBv5-E0s", rawStr)
+        assertEquals("Video Teste Innertube", meta.title)
+        assertEquals(125L, meta.durationSeconds)
+        assertEquals(true, meta.formatOptions.any { it.height == 720 })
+
+        val plan = com.example.data.engine.DirectStreamResolver.resolve(
+            rawJson = rawStr,
+            formatSelector = "136+bestaudio/best",
+            isAudioOnly = false,
+        )
+        assertEquals(true, plan is com.example.data.engine.DirectStreamPlan.Muxed)
+    }
+
+    @Test
+    fun `remote server doh parser extracts ipv4 addresses and ignores cname or empty`() {
+        val dohJson = """
+            {
+              "Status": 0,
+              "Answer": [
+                {"name": "baixaja.onrender.com.", "type": 5, "data": "onrender.com."},
+                {"name": "baixaja.onrender.com.", "type": 1, "data": "216.24.57.4"},
+                {"name": "baixaja.onrender.com.", "type": 1, "data": "216.24.57.252"}
+              ]
+            }
+        """.trimIndent()
+        val addrs = com.example.data.engine.RemoteServerClient.parseDohIpv4Addresses(
+            hostname = "baixaja.onrender.com",
+            jsonBody = dohJson,
+        )
+        assertEquals(2, addrs.size)
+        assertEquals("216.24.57.4", addrs[0].hostAddress)
+        assertEquals("baixaja.onrender.com", addrs[0].hostName)
+        assertEquals(
+            0,
+            com.example.data.engine.RemoteServerClient.parseDohIpv4Addresses("baixaja.onrender.com", """{"Status":3}""").size,
+        )
     }
 }

@@ -35,6 +35,8 @@ data class UserPreferences(
     val remoteServerUrl: String = "",
     val remoteServerApiKey: String = "",
     val remoteServerMode: RemoteServerMode = RemoteServerMode.HYBRID,
+    val remoteServerConnected: Boolean = false,
+    val remoteServerInfo: String = "",
 )
 
 @Singleton
@@ -59,6 +61,8 @@ class UserPreferencesRepository @Inject constructor(
         val REMOTE_SERVER_URL = stringPreferencesKey("remote_server_url")
         val REMOTE_SERVER_API_KEY = stringPreferencesKey("remote_server_api_key")
         val REMOTE_SERVER_MODE = stringPreferencesKey("remote_server_mode")
+        val REMOTE_SERVER_CONNECTED = booleanPreferencesKey("remote_server_connected")
+        val REMOTE_SERVER_INFO = stringPreferencesKey("remote_server_info")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data
@@ -96,6 +100,8 @@ class UserPreferencesRepository @Inject constructor(
                 remoteServerMode = prefs[Keys.REMOTE_SERVER_MODE]
                     ?.let { runCatching { RemoteServerMode.valueOf(it) }.getOrNull() }
                     ?: RemoteServerMode.HYBRID,
+                remoteServerConnected = prefs[Keys.REMOTE_SERVER_CONNECTED] ?: false,
+                remoteServerInfo = prefs[Keys.REMOTE_SERVER_INFO] ?: "",
             )
         }
 
@@ -165,5 +171,23 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setRemoteServerMode(mode: RemoteServerMode) {
         dataStore.edit { it[Keys.REMOTE_SERVER_MODE] = mode.name }
+    }
+
+    suspend fun saveRemoteServerConnected(url: String, apiKey: String, info: String) {
+        dataStore.edit {
+            it[Keys.USE_REMOTE_SERVER] = true
+            it[Keys.REMOTE_SERVER_CONNECTED] = true
+            it[Keys.REMOTE_SERVER_URL] = url.trim()
+            it[Keys.REMOTE_SERVER_API_KEY] = apiKey.trim()
+            it[Keys.REMOTE_SERVER_INFO] = info.trim()
+        }
+    }
+
+    suspend fun disconnectRemoteServer() {
+        dataStore.edit {
+            it[Keys.USE_REMOTE_SERVER] = false
+            it[Keys.REMOTE_SERVER_CONNECTED] = false
+            it[Keys.REMOTE_SERVER_INFO] = ""
+        }
     }
 }

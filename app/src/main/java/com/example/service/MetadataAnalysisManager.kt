@@ -4,11 +4,13 @@ import android.app.ActivityManager
 import android.content.Context
 import com.example.data.engine.MetadataInfoCache
 import com.example.data.engine.RemoteServerClient
+import com.example.data.engine.RemoteUnreachableException
 import com.example.data.engine.YoutubeDlEngine
 import com.example.data.local.dao.AnalyzedVideoDao
 import com.example.data.local.entity.AnalyzedVideoEntity
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.util.CookieStoreHelper
+import com.example.data.util.NetworkMonitor
 import com.example.domain.model.VideoMetadata
 import com.example.domain.util.MetadataParser
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -91,6 +93,7 @@ class MetadataAnalysisManager @Inject constructor(
     private val metadataInfoCache: MetadataInfoCache,
     private val preferencesRepository: UserPreferencesRepository,
     private val cookieStoreHelper: CookieStoreHelper,
+    private val networkMonitor: NetworkMonitor,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json {
@@ -240,14 +243,10 @@ class MetadataAnalysisManager @Inject constructor(
                         null
                     }
                     val result: Result<VideoMetadata> = if (remoteBaseUrl != null) {
-                        val cookiesText = if (!isYouTube) {
-                            cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
-                                runCatching { java.io.File(path).readText(Charsets.UTF_8) }.getOrNull()
-                            }
-                        } else {
-                            null
+                        val cookiesText = cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
+                            runCatching { java.io.File(path).readText(Charsets.UTF_8) }.getOrNull()
                         }
-                        remoteServerClient.analyze(
+                        val remoteRes = remoteServerClient.analyze(
                             baseUrl = remoteBaseUrl,
                             apiKey = prefs.remoteServerApiKey,
                             videoUrl = url,
@@ -265,6 +264,23 @@ class MetadataAnalysisManager @Inject constructor(
                                 )
                             }
                             metadata
+                        }
+                        val remoteErr = remoteRes.exceptionOrNull()
+                        val shouldFallbackLocally = remoteErr != null &&
+                            networkMonitor.isConnected() &&
+                            !youtubeDlEngine.isNonRetryableError(remoteErr.message)
+                        if (shouldFallbackLocally) {
+                            // Server unreachable or blocked by datacenter bot check: fall back cleanly to phone's IP & engine.
+                            val localFallback = youtubeDlEngine.fetchMetadata(url = url, processId = processId)
+                            if (localFallback.isSuccess) {
+                                localFallback
+                            } else if (remoteErr is RemoteUnreachableException) {
+                                localFallback
+                            } else {
+                                remoteRes
+                            }
+                        } else {
+                            remoteRes
                         }
                     } else {
                         youtubeDlEngine.fetchMetadata(url = url, processId = processId)
@@ -290,10 +306,15 @@ class MetadataAnalysisManager @Inject constructor(
                             // Do not overwrite user-initiated pause
                             val latest = analyzedVideoDao.getById(id)
                             if (latest != null && latest.status != STATUS_PAUSED) {
+                                val friendly = if (err is RemoteUnreachableException) {
+                                    err.localizedMessage ?: "Servidor externo indisponível."
+                                } else {
+                                    MetadataParser.classifyError(url, err.localizedMessage)
+                                }
                                 analyzedVideoDao.updateStatus(
                                     id = id,
                                     status = STATUS_ERROR,
-                                    errorMessage = err.localizedMessage ?: "Falha ao analisar este vídeo.",
+                                    errorMessage = friendly,
                                 )
                             }
                         },

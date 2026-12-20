@@ -209,11 +209,15 @@
     <string name="remote_server_mode_full">Completo</string>
     <string name="remote_server_mode_hybrid_desc">Render só analisa (poucos KB — economiza a cota de 5 GB/mês). O celular baixa o arquivo direto por HTTP com pausa/retomada.</string>
     <string name="remote_server_mode_full_desc">Render analisa e baixa o vídeo antes de enviar ao celular (usa a cota mensal do Render).</string>
+    <string name="remote_server_connected_badge">Conectado</string>
     <string name="remote_server_url_label">URL do servidor</string>
     <string name="remote_server_url_placeholder">https://seu-servidor.onrender.com</string>
     <string name="remote_server_apikey_label">API Key (opcional)</string>
+    <string name="remote_server_connect_btn">Conectar servidor</string>
+    <string name="remote_server_retest_btn">Testar</string>
+    <string name="remote_server_disconnect_btn">Desconectar</string>
     <string name="remote_server_test_btn">Salvar e testar conexão</string>
-    <string name="remote_server_testing">Testando (pode acordar o servidor)…</string>
+    <string name="remote_server_testing">Conectando (pode acordar o servidor)…</string>
 
     <!-- Notifications -->
     <string name="notification_channel_downloads">Downloads de vídeos</string>

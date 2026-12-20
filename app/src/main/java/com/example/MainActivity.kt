@@ -302,6 +302,7 @@ class MainActivity : ComponentActivity() {
                                 onSetUseRemoteServer = vm::setUseRemoteServer,
                                 onSetRemoteServerMode = vm::setRemoteServerMode,
                                 onSaveAndTestRemoteServer = vm::saveAndTestRemoteServer,
+                                onDisconnectRemoteServer = vm::disconnectRemoteServer,
                                 onUpdateEngineClicked = vm::updateYoutubeDlNow,
                                 onRefreshStorage = vm::refreshStorage,
                                 onMessageShown = vm::clearMessage,

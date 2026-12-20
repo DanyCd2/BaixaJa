@@ -545,6 +545,22 @@ fun InAppBrowserScreen(
                                         if (!url.isNullOrBlank() && url != "about:blank") {
                                             currentUrl = url
                                             addressInput = url
+                                            val lower = url.lowercase()
+                                            if (lower.contains("youtube.com") ||
+                                                lower.contains("google.com") ||
+                                                lower.contains("instagram.com") ||
+                                                lower.contains("facebook.com") ||
+                                                lower.contains("x.com") ||
+                                                lower.contains("twitter.com") ||
+                                                lower.contains("reddit.com")
+                                            ) {
+                                                scope.launch {
+                                                    val urls = quickSites.map { it.second } + url
+                                                    cookieStoreHelper.exportCookiesForUrl(urls).onSuccess { count ->
+                                                        if (count > 0) savedCookiesCount = count
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
 

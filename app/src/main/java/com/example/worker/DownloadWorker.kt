@@ -20,6 +20,7 @@ import com.example.data.engine.DirectStreamResolver
 import com.example.data.engine.HttpExpiredException
 import com.example.data.engine.MetadataInfoCache
 import com.example.data.engine.RemoteServerClient
+import com.example.data.engine.RemoteUnreachableException
 import com.example.data.engine.YoutubeDlEngine
 import com.example.data.local.dao.DownloadDao
 import com.example.data.preferences.UserPreferencesRepository
@@ -167,9 +168,11 @@ class DownloadWorker @AssistedInject constructor(
                 remoteBaseUrl != null -> runRemoteDownload(
                     baseUrl = remoteBaseUrl,
                     apiKey = prefs.remoteServerApiKey,
+                    processId = processId,
                     entity = entity,
                     outputDir = tempDir,
                     isYouTube = isYt,
+                    concurrentFragments = prefs.concurrentFragments,
                     onProgress = progressHandler,
                 )
                 else -> runLocalDownload(
@@ -264,11 +267,13 @@ class DownloadWorker @AssistedInject constructor(
                     return Result.success()
                 }
                 val rawMsg = err.localizedMessage.orEmpty()
-                val isNetworkIssue = !networkMonitor.isConnected() ||
-                    rawMsg.contains("network", true) ||
-                    rawMsg.contains("timed out", true) ||
-                    rawMsg.contains("unable to resolve", true) ||
-                    rawMsg.contains("connection reset", true)
+                val isNetworkIssue = err !is RemoteUnreachableException && (
+                    !networkMonitor.isConnected() ||
+                        rawMsg.contains("network", true) ||
+                        rawMsg.contains("timed out", true) ||
+                        rawMsg.contains("unable to resolve", true) ||
+                        rawMsg.contains("connection reset", true)
+                    )
 
                 if (isNetworkIssue) {
                     downloadDao.updateStatus(
@@ -279,7 +284,11 @@ class DownloadWorker @AssistedInject constructor(
                     showPausedNotification(notifId, downloadId, entity.title)
                     Result.retry()
                 } else {
-                    val humanMsg = MetadataParser.classifyError(entity.url, rawMsg)
+                    val humanMsg = if (err is RemoteUnreachableException) {
+                        err.localizedMessage ?: "Servidor externo indisponível."
+                    } else {
+                        MetadataParser.classifyError(entity.url, rawMsg)
+                    }
                     downloadDao.updateStatus(
                         downloadId,
                         DownloadStatus.ERROR.name,
@@ -425,17 +434,15 @@ class DownloadWorker @AssistedInject constructor(
     private suspend fun runRemoteDownload(
         baseUrl: String,
         apiKey: String,
+        processId: String,
         entity: com.example.data.local.entity.DownloadEntity,
         outputDir: File,
         isYouTube: Boolean,
+        concurrentFragments: Int,
         onProgress: (com.example.data.engine.DownloadProgressSnapshot) -> Unit,
     ): kotlin.Result<File> {
-        val cookiesText = if (!isYouTube) {
-            cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
-                runCatching { File(path).readText(Charsets.UTF_8) }.getOrNull()
-            }
-        } else {
-            null
+        val cookiesText = cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
+            runCatching { File(path).readText(Charsets.UTF_8) }.getOrNull()
         }
         val startRes = remoteServerClient.startDownload(
             baseUrl = baseUrl,
@@ -446,7 +453,12 @@ class DownloadWorker @AssistedInject constructor(
             title = entity.title,
             cookiesText = cookiesText,
         )
-        val jobId = startRes.getOrElse { return kotlin.Result.failure(it) }
+        val jobId = startRes.getOrElse { err ->
+            if (networkMonitor.isConnected() && !isStopped && !youtubeDlEngine.isNonRetryableError(err.message)) {
+                return runLocalFallback(processId, entity, outputDir, isYouTube, concurrentFragments, onProgress)
+            }
+            return kotlin.Result.failure(err)
+        }
 
         try {
             while (!isStopped) {
@@ -479,6 +491,9 @@ class DownloadWorker @AssistedInject constructor(
                     }
                     "error" -> {
                         remoteServerClient.cancelJob(baseUrl, apiKey, jobId)
+                        if (networkMonitor.isConnected() && !isStopped && !youtubeDlEngine.isNonRetryableError(status.error)) {
+                            return runLocalFallback(processId, entity, outputDir, isYouTube, concurrentFragments, onProgress)
+                        }
                         return kotlin.Result.failure(
                             IllegalStateException(status.error.ifBlank { "Falha ao baixar no servidor." }),
                         )
@@ -528,12 +543,8 @@ class DownloadWorker @AssistedInject constructor(
             runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
         }
 
-        val cookiesText = if (!isYouTube) {
-            cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
-                runCatching { File(path).readText(Charsets.UTF_8) }.getOrNull()
-            }
-        } else {
-            null
+        val cookiesText = cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
+            runCatching { File(path).readText(Charsets.UTF_8) }.getOrNull()
         }
 
         suspend fun fetchFreshFromServer(): kotlin.Result<String> {

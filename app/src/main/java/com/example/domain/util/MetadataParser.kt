@@ -365,8 +365,8 @@ object MetadataParser {
                 "Vídeo com restrição de idade. Entre na sua conta pelo Navegador interno e salve os cookies."
             "members-only" in lower || "join this channel" in lower || "members only" in lower ->
                 "Este vídeo é exclusivo para membros do canal."
-            "not a bot" in lower || "sign in to confirm" in lower ->
-                "O YouTube pediu verificação anti-robô para este IP. Tente atualizar o yt-dlp em Mais → Ajustes, trocar de rede (Wi-Fi ↔ Dados móveis) ou, se preferir, salvar Cookies em Mais → Navegador."
+            "not a bot" in lower || "sign in to confirm" in lower || "anti-robô" in lower ->
+                "O YouTube pediu verificação anti-robô para este IP (comum em emuladores, servidor em nuvem ou rede móvel). Entre na conta em Mais → Navegador para usar Cookies ou tente outra rede."
             "private" in lower || "login" in lower || "sign in" in lower || "cookies" in lower ||
                 "authentication" in lower || "logged-in" in lower ->
                 "Vídeo privado ou que exige login. Entre na sua conta pelo Navegador interno em Mais → Navegador."

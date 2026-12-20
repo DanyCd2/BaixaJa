@@ -153,6 +153,8 @@ dependencies {
   implementation(libs.youtubedl.library)
   implementation(libs.youtubedl.ffmpeg)
 
+  implementation(libs.okhttp)
+
   // Unused template dependencies commented out for smaller APK & faster builds:
   // implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
@@ -171,7 +173,6 @@ dependencies {
   // implementation(libs.firebase.appcheck.debug)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
-  // implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
 

@@ -29,7 +29,6 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -69,8 +68,6 @@ class FloatingCollectorService : Service() {
     private var panelView: View? = null
     private var panelInput: EditText? = null
     private var panelStatus: TextView? = null
-    private var panelListContainer: LinearLayout? = null
-    private var panelListScroll: ScrollView? = null
     private var panelOpenAnalysesBtn: Button? = null
 
     private var isExpanded = false
@@ -193,93 +190,11 @@ class FloatingCollectorService : Service() {
                     badge.visibility = if (count > 0) View.VISIBLE else View.GONE
                 }
                 panelOpenAnalysesBtn?.text = if (count > 0) {
-                    "Abrir Análises ($count)"
+                    "Ir para Análises ($count)"
                 } else {
-                    "Abrir Análises"
-                }
-                renderAnalysesPreview()
-            }
-        }
-    }
-
-    private fun renderAnalysesPreview() {
-        val listContainer = panelListContainer ?: return
-        val scroll = panelListScroll ?: return
-        listContainer.removeAllViews()
-
-        if (latestAnalyses.isEmpty()) {
-            scroll.visibility = View.GONE
-            return
-        }
-
-        scroll.visibility = View.VISIBLE
-        latestAnalyses.take(8).forEach { task ->
-            val rowBg = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(8).toFloat()
-                setColor(COLOR_INPUT_BG)
-            }
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = rowBg
-                setPadding(dp(8), dp(5), dp(4), dp(5))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    bottomMargin = dp(4)
+                    "Ir para Análises"
                 }
             }
-
-            val statusPrefix = when (task.status) {
-                is AnalysisStatus.Ready -> "✓"
-                is AnalysisStatus.Analyzing, is AnalysisStatus.Queued -> "⏳"
-                is AnalysisStatus.Paused -> "⏸"
-                is AnalysisStatus.Error -> "!"
-            }
-            val labelColor = when (task.status) {
-                is AnalysisStatus.Ready -> COLOR_SUCCESS
-                is AnalysisStatus.Error -> COLOR_ERROR
-                is AnalysisStatus.Paused -> COLOR_WARNING
-                else -> COLOR_TEXT_PRIMARY
-            }
-
-            val labelText = TextView(this).apply {
-                text = "$statusPrefix ${task.displayTitle}"
-                setTextColor(labelColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener {
-                    startActivity(
-                        Intent(this@FloatingCollectorService, MainActivity::class.java).apply {
-                            putExtra(QuickSaveActivity.EXTRA_OPEN_URL_TO_ANALYZE, task.url)
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        },
-                    )
-                    hidePanel()
-                }
-            }
-
-            val deleteBtn = TextView(this).apply {
-                text = "×"
-                contentDescription = "Remover análise"
-                setTextColor(COLOR_TEXT_MUTED)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                minimumWidth = dp(28)
-                minimumHeight = dp(28)
-                setOnClickListener {
-                    analysisManager.removeAnalysis(task.id)
-                }
-            }
-
-            row.addView(labelText)
-            row.addView(deleteBtn)
-            listContainer.addView(row)
         }
     }
 
@@ -578,34 +493,16 @@ class FloatingCollectorService : Service() {
         actionsRow.addView(analyzeBtn)
         root.addView(actionsRow)
 
-        val listContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        val listScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(116),
-            ).apply {
-                topMargin = dp(8)
-            }
-            visibility = View.GONE
-            addView(listContainer)
-        }
-        panelListContainer = listContainer
-        panelListScroll = listScroll
-        root.addView(listScroll)
-        renderAnalysesPreview()
-
         val openAnalysesBtn = buildActionButton(
-            label = if (latestAnalysesCount > 0) "Abrir Análises ($latestAnalysesCount)" else "Abrir Análises",
+            label = if (latestAnalysesCount > 0) "Ir para Análises ($latestAnalysesCount)" else "Ir para Análises",
             bgColor = COLOR_INPUT_BG,
             fgColor = COLOR_CYAN,
         ).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(42),
+                dp(44),
             ).apply {
-                topMargin = dp(8)
+                topMargin = dp(10)
             }
             setOnClickListener {
                 startActivity(
@@ -697,7 +594,7 @@ class FloatingCollectorService : Service() {
             status.text = if (urls.size > 1) {
                 "${urls.size} links enviados para análise em segundo plano!"
             } else {
-                "Enviado para análise! Toque em Abrir Análises quando quiser baixar."
+                "Enviado para análise! Toque em Ir para Análises quando quiser baixar."
             }
         }.onFailure { err ->
             status.setTextColor(COLOR_ERROR)
@@ -710,8 +607,6 @@ class FloatingCollectorService : Service() {
         panelView = null
         panelInput = null
         panelStatus = null
-        panelListContainer = null
-        panelListScroll = null
         panelOpenAnalysesBtn = null
         isExpanded = false
         bubbleView?.visibility = View.VISIBLE

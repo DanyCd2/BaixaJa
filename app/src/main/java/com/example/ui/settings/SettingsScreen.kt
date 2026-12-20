@@ -84,6 +84,7 @@ fun SettingsScreen(
     onSetUseRemoteServer: (Boolean) -> Unit = {},
     onSetRemoteServerMode: (RemoteServerMode) -> Unit = {},
     onSaveAndTestRemoteServer: (String, String) -> Unit = { _, _ -> },
+    onDisconnectRemoteServer: () -> Unit = {},
     onUpdateEngineClicked: () -> Unit,
     onRefreshStorage: () -> Unit,
     onMessageShown: () -> Unit,
@@ -114,7 +115,8 @@ fun SettingsScreen(
                 .fillMaxWidth()
                 .widthIn(max = 640.dp)
                 .align(Alignment.TopCenter)
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 20.dp)
+                .testTag("settings_list"),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
@@ -346,7 +348,7 @@ fun SettingsScreen(
                 }
             }
 
-            item {
+            item(key = "remote_server_section") {
                 var serverUrlInput by remember(preferences.remoteServerUrl) {
                     mutableStateOf(preferences.remoteServerUrl)
                 }
@@ -354,122 +356,225 @@ fun SettingsScreen(
                     mutableStateOf(preferences.remoteServerApiKey)
                 }
                 SettingsSectionCard(title = stringResource(R.string.remote_server_section_title)) {
-                    ToggleRow(
-                        icon = Icons.Outlined.CloudQueue,
-                        title = stringResource(R.string.remote_server_toggle_title),
-                        subtitle = stringResource(R.string.remote_server_toggle_desc),
-                        checked = preferences.useRemoteServer,
-                        onCheckedChange = onSetUseRemoteServer,
-                        testTag = "remote_server_switch",
-                    )
+                    if (preferences.remoteServerConnected && preferences.remoteServerUrl.isNotBlank()) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("remote_server_connected_card"),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f),
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CloudQueue,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.remote_server_connected_badge),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                    )
+                                }
+                                Text(
+                                    text = preferences.remoteServerUrl,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                if (preferences.remoteServerInfo.isNotBlank()) {
+                                    Text(
+                                        text = preferences.remoteServerInfo,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = stringResource(R.string.remote_server_mode_label),
-                            style = MaterialTheme.typography.titleSmall,
+                        ToggleRow(
+                            icon = Icons.Outlined.CloudQueue,
+                            title = stringResource(R.string.remote_server_toggle_title),
+                            subtitle = stringResource(R.string.remote_server_toggle_desc),
+                            checked = preferences.useRemoteServer,
+                            onCheckedChange = onSetUseRemoteServer,
+                            testTag = "remote_server_switch",
                         )
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = stringResource(R.string.remote_server_mode_label),
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilterChip(
+                                    selected = preferences.remoteServerMode == RemoteServerMode.HYBRID,
+                                    onClick = { onSetRemoteServerMode(RemoteServerMode.HYBRID) },
+                                    label = {
+                                        Text(
+                                            text = stringResource(R.string.remote_server_mode_hybrid),
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("remote_mode_chip_hybrid"),
+                                )
+                                FilterChip(
+                                    selected = preferences.remoteServerMode == RemoteServerMode.FULL_REMOTE,
+                                    onClick = { onSetRemoteServerMode(RemoteServerMode.FULL_REMOTE) },
+                                    label = {
+                                        Text(
+                                            text = stringResource(R.string.remote_server_mode_full),
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("remote_mode_chip_full"),
+                                )
+                            }
+                            Text(
+                                text = if (preferences.remoteServerMode == RemoteServerMode.HYBRID) {
+                                    stringResource(R.string.remote_server_mode_hybrid_desc)
+                                } else {
+                                    stringResource(R.string.remote_server_mode_full_desc)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        if (feedback.remoteServerStatus.isNotBlank() && !feedback.remoteServerStatus.startsWith("Online")) {
+                            Text(
+                                text = feedback.remoteServerStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (feedback.remoteServerStatus.startsWith("Conectando")) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                                modifier = Modifier.testTag("remote_server_status_text"),
+                            )
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            FilterChip(
-                                selected = preferences.remoteServerMode == RemoteServerMode.HYBRID,
-                                onClick = { onSetRemoteServerMode(RemoteServerMode.HYBRID) },
-                                label = {
-                                    Text(
-                                        text = stringResource(R.string.remote_server_mode_hybrid),
-                                        maxLines = 1,
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    onSaveAndTestRemoteServer(
+                                        preferences.remoteServerUrl,
+                                        preferences.remoteServerApiKey,
                                     )
                                 },
+                                enabled = !feedback.isTestingRemoteServer,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
-                                    .testTag("remote_mode_chip_hybrid"),
-                            )
-                            FilterChip(
-                                selected = preferences.remoteServerMode == RemoteServerMode.FULL_REMOTE,
-                                onClick = { onSetRemoteServerMode(RemoteServerMode.FULL_REMOTE) },
-                                label = {
-                                    Text(
-                                        text = stringResource(R.string.remote_server_mode_full),
-                                        maxLines = 1,
+                                    .testTag("remote_server_retest_button"),
+                            ) {
+                                if (feedback.isTestingRemoteServer) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
                                     )
-                                },
+                                } else {
+                                    Text(stringResource(R.string.remote_server_retest_btn))
+                                }
+                            }
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onDisconnectRemoteServer,
+                                enabled = !feedback.isTestingRemoteServer,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
-                                    .testTag("remote_mode_chip_full"),
+                                    .testTag("remote_server_disconnect_button"),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.remote_server_disconnect_btn),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = serverUrlInput,
+                            onValueChange = { serverUrlInput = it },
+                            label = { Text(stringResource(R.string.remote_server_url_label)) },
+                            placeholder = { Text(stringResource(R.string.remote_server_url_placeholder)) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("remote_server_url_field"),
+                        )
+
+                        OutlinedTextField(
+                            value = apiKeyInput,
+                            onValueChange = { apiKeyInput = it },
+                            label = { Text(stringResource(R.string.remote_server_apikey_label)) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("remote_server_apikey_field"),
+                        )
+
+                        if (feedback.remoteServerStatus.isNotBlank()) {
+                            Text(
+                                text = feedback.remoteServerStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (feedback.remoteServerStatus.startsWith("Online")) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                                modifier = Modifier.testTag("remote_server_status_text"),
                             )
                         }
-                        Text(
-                            text = if (preferences.remoteServerMode == RemoteServerMode.HYBRID) {
-                                stringResource(R.string.remote_server_mode_hybrid_desc)
+
+                        Button(
+                            onClick = { onSaveAndTestRemoteServer(serverUrlInput, apiKeyInput) },
+                            enabled = !feedback.isTestingRemoteServer && serverUrlInput.isNotBlank(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("remote_server_test_button"),
+                        ) {
+                            if (feedback.isTestingRemoteServer) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text(stringResource(R.string.remote_server_testing))
                             } else {
-                                stringResource(R.string.remote_server_mode_full_desc)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = serverUrlInput,
-                        onValueChange = { serverUrlInput = it },
-                        label = { Text(stringResource(R.string.remote_server_url_label)) },
-                        placeholder = { Text(stringResource(R.string.remote_server_url_placeholder)) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("remote_server_url_field"),
-                    )
-
-                    OutlinedTextField(
-                        value = apiKeyInput,
-                        onValueChange = { apiKeyInput = it },
-                        label = { Text(stringResource(R.string.remote_server_apikey_label)) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("remote_server_apikey_field"),
-                    )
-
-                    if (feedback.remoteServerStatus.isNotBlank()) {
-                        Text(
-                            text = feedback.remoteServerStatus,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (feedback.remoteServerStatus.startsWith("Online")) {
-                                MaterialTheme.colorScheme.secondary
-                            } else {
-                                MaterialTheme.colorScheme.error
-                            },
-                            modifier = Modifier.testTag("remote_server_status_text"),
-                        )
-                    }
-
-                    Button(
-                        onClick = { onSaveAndTestRemoteServer(serverUrlInput, apiKeyInput) },
-                        enabled = !feedback.isTestingRemoteServer && serverUrlInput.isNotBlank(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("remote_server_test_button"),
-                    ) {
-                        if (feedback.isTestingRemoteServer) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text(stringResource(R.string.remote_server_testing))
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.CloudQueue,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text(stringResource(R.string.remote_server_test_btn))
+                                Icon(
+                                    imageVector = Icons.Outlined.CloudQueue,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text(stringResource(R.string.remote_server_connect_btn))
+                            }
                         }
                     }
                 }

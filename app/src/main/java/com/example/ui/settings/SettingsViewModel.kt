@@ -146,6 +146,19 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun disconnectRemoteServer() {
+        viewModelScope.launch {
+            preferencesRepository.disconnectRemoteServer()
+            _feedback.update {
+                it.copy(
+                    isTestingRemoteServer = false,
+                    remoteServerStatus = "",
+                    message = "Servidor desconectado. Usando motor do celular.",
+                )
+            }
+        }
+    }
+
     fun saveAndTestRemoteServer(url: String, apiKey: String) {
         val normalized = RemoteServerClient.normalizeBaseUrl(url)
         if (normalized == null) {
@@ -158,23 +171,27 @@ class SettingsViewModel @Inject constructor(
             return
         }
         viewModelScope.launch {
-            preferencesRepository.setRemoteServerConfig(normalized, apiKey)
             _feedback.update {
                 it.copy(
                     isTestingRemoteServer = true,
-                    remoteServerStatus = "Testando conexão (pode acordar o Render)…",
+                    remoteServerStatus = "Conectando ao servidor (pode acordar o Render)…",
                 )
             }
             val result = remoteServerClient.checkHealth(normalized, apiKey)
             result.fold(
                 onSuccess = { info ->
                     val ffmpegText = if (info.hasFfmpeg) "FFmpeg OK" else "sem FFmpeg"
-                    val statusMsg = "Online • yt-dlp ${info.ytDlpVersion} • $ffmpegText"
+                    val statusMsg = "yt-dlp ${info.ytDlpVersion} • $ffmpegText"
+                    preferencesRepository.saveRemoteServerConnected(
+                        url = normalized,
+                        apiKey = apiKey,
+                        info = statusMsg,
+                    )
                     _feedback.update {
                         it.copy(
                             isTestingRemoteServer = false,
-                            remoteServerStatus = statusMsg,
-                            message = "Servidor conectado: $statusMsg",
+                            remoteServerStatus = "Online • $statusMsg",
+                            message = "Servidor conectado e salvo!",
                         )
                     }
                 },

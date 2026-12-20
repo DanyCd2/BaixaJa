@@ -177,10 +177,15 @@ def _youtube_attempt_chain(
     chain: List[Tuple[Optional[str], bool]] = []
     if preferred_args:
         chain.append((preferred_args, False))
+    chain.append(("youtube:player_client=android_vr", False))
+    if has_cookies:
+        chain.append(("youtube:player_client=web_safari,mweb,web", True))
     chain.extend([
-        ("youtube:player_client=android_vr", False),
-        ("youtube:player_client=tv_simply,default,-tv", False),
-        ("youtube:player_client=android,ios,mweb", False),
+        ("youtube:player_client=android_sdkless", False),
+        ("youtube:player_client=tv_embedded", False),
+        ("youtube:player_client=tv_simply", False),
+        ("youtube:player_client=mediaconnect", False),
+        ("youtube:player_client=ios", False),
         (None, False),
     ])
     if has_cookies:
@@ -351,7 +356,7 @@ def analyze(req: AnalyzeRequest):
                 cmd.extend(["--cookies", str(cookie_path)])
             cmd.append(url)
 
-            per_attempt_timeout = max(5, min(25, int(deadline - time.monotonic())))
+            per_attempt_timeout = max(5, min(16, int(deadline - time.monotonic())))
             try:
                 proc = subprocess.run(
                     cmd,

@@ -29,6 +29,9 @@ class BaixaJaApplication : Application(), Configuration.Provider {
     @Inject
     lateinit var preferencesRepository: com.example.data.preferences.UserPreferencesRepository
 
+    @Inject
+    lateinit var remoteServerClient: com.example.data.engine.RemoteServerClient
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val workManagerConfiguration: Configuration
@@ -41,10 +44,17 @@ class BaixaJaApplication : Application(), Configuration.Provider {
         createDownloadNotificationChannel()
         appScope.launch {
             val prefs = preferencesRepository.preferencesFlow.first()
-            val remoteConfigured = prefs.useRemoteServer &&
-                com.example.data.engine.RemoteServerClient.normalizeBaseUrl(prefs.remoteServerUrl) != null
+            val remoteBaseUrl = com.example.data.engine.RemoteServerClient.normalizeBaseUrl(prefs.remoteServerUrl)
+            val remoteConfigured = prefs.useRemoteServer && remoteBaseUrl != null
             if (!remoteConfigured) {
                 delay(1_200L)
+                youtubeDlEngine.initialize(autoUpdate = true)
+            } else {
+                if (prefs.remoteServerConnected && remoteBaseUrl != null) {
+                    // Lightweight wake-up ping so Render's free container starts waking before the user pastes a link.
+                    remoteServerClient.checkHealth(remoteBaseUrl, prefs.remoteServerApiKey)
+                }
+                delay(3_000L)
                 youtubeDlEngine.initialize(autoUpdate = true)
             }
         }
