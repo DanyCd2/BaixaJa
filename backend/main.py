@@ -22,9 +22,19 @@ from pydantic import BaseModel, Field
 
 app = FastAPI(title="BaixaJá Server", version="1.0.0")
 
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
 API_KEY = os.environ.get("API_KEY", "").strip()
-MAX_CONCURRENT_DOWNLOADS = max(1, min(4, int(os.environ.get("MAX_CONCURRENT_DOWNLOADS", "2"))))
-JOB_TTL_SECONDS = max(300, int(os.environ.get("JOB_TTL_SECONDS", "1200")))
+MAX_CONCURRENT_DOWNLOADS = max(1, min(4, _env_int("MAX_CONCURRENT_DOWNLOADS", 2)))
+JOB_TTL_SECONDS = max(300, _env_int("JOB_TTL_SECONDS", 1200))
 JOBS_ROOT = Path(tempfile.gettempdir()) / "baixaja_jobs"
 CACHE_ROOT = Path(tempfile.gettempdir()) / "baixaja_info_cache"
 JOBS_ROOT.mkdir(parents=True, exist_ok=True)
@@ -213,16 +223,26 @@ def _parse_eta_seconds(line: str) -> int:
     return hours * 3600 + minutes * 60 + seconds
 
 
+_cached_yt_dlp_version: Optional[str] = None
+_cached_has_ffmpeg: Optional[bool] = None
+
+
 def _get_yt_dlp_version() -> str:
-    try:
-        out = subprocess.check_output(["yt-dlp", "--version"], text=True, timeout=10)
-        return out.strip()
-    except Exception:
-        return "unknown"
+    global _cached_yt_dlp_version
+    if _cached_yt_dlp_version is None:
+        try:
+            out = subprocess.check_output(["yt-dlp", "--version"], text=True, timeout=10)
+            _cached_yt_dlp_version = out.strip() or "yt-dlp"
+        except Exception:
+            _cached_yt_dlp_version = "unknown"
+    return _cached_yt_dlp_version
 
 
 def _has_ffmpeg() -> bool:
-    return shutil.which("ffmpeg") is not None
+    global _cached_has_ffmpeg
+    if _cached_has_ffmpeg is None:
+        _cached_has_ffmpeg = shutil.which("ffmpeg") is not None
+    return _cached_has_ffmpeg
 
 
 def _cleanup_expired_jobs() -> None:
@@ -250,6 +270,17 @@ def _cleanup_expired_jobs() -> None:
 
 
 threading.Thread(target=_cleanup_expired_jobs, daemon=True).start()
+
+
+@app.get("/")
+def root():
+    return {
+        "ok": True,
+        "service": "BaixaJá Server",
+        "health": "/health",
+        "yt_dlp_version": _get_yt_dlp_version(),
+        "ffmpeg": _has_ffmpeg(),
+    }
 
 
 @app.get("/health")
