@@ -491,5 +491,27 @@ class BaixaJaRobolectricTest {
         assertEquals(false, chainWithCookies.first().useCookies)
         assertEquals(true, chainWithCookies.last().useCookies)
         assertEquals(null, chainWithCookies.last().extractorArgs)
+
+        assertEquals(false, engine.isDedicatedPlaylistUrl("https://www.youtube.com/watch?v=abc123&list=RDabc123"))
+        assertEquals(false, engine.isDedicatedPlaylistUrl("https://youtu.be/abc123?list=PL123"))
+        assertEquals(true, engine.isDedicatedPlaylistUrl("https://www.youtube.com/playlist?list=PL123"))
+    }
+
+    @Test
+    fun `remote server url normalization validates schemes and trims slashes`() {
+        assertEquals(
+            "https://baixaja-server.onrender.com",
+            com.example.data.engine.RemoteServerClient.normalizeBaseUrl("https://baixaja-server.onrender.com/"),
+        )
+        assertEquals(
+            "https://baixaja-server.onrender.com",
+            com.example.data.engine.RemoteServerClient.normalizeBaseUrl("baixaja-server.onrender.com///"),
+        )
+        assertEquals(
+            "http://192.168.1.50:8000",
+            com.example.data.engine.RemoteServerClient.normalizeBaseUrl("http://192.168.1.50:8000/"),
+        )
+        assertEquals(null, com.example.data.engine.RemoteServerClient.normalizeBaseUrl("   "))
+        assertEquals(null, com.example.data.engine.RemoteServerClient.normalizeBaseUrl("ftp://example.com"))
     }
 }

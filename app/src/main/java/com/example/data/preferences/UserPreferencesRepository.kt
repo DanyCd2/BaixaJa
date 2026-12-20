@@ -30,6 +30,9 @@ data class UserPreferences(
     val downloadDestinationMode: DownloadDestinationMode = DownloadDestinationMode.MOVIES,
     val customDownloadTreeUri: String = "",
     val customDownloadFolderLabel: String = "",
+    val useRemoteServer: Boolean = false,
+    val remoteServerUrl: String = "",
+    val remoteServerApiKey: String = "",
 )
 
 @Singleton
@@ -50,6 +53,9 @@ class UserPreferencesRepository @Inject constructor(
         val DOWNLOAD_DEST_MODE = stringPreferencesKey("download_destination_mode")
         val CUSTOM_DOWNLOAD_TREE_URI = stringPreferencesKey("custom_download_tree_uri")
         val CUSTOM_DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("custom_download_folder_label")
+        val USE_REMOTE_SERVER = booleanPreferencesKey("use_remote_server")
+        val REMOTE_SERVER_URL = stringPreferencesKey("remote_server_url")
+        val REMOTE_SERVER_API_KEY = stringPreferencesKey("remote_server_api_key")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data
@@ -81,6 +87,9 @@ class UserPreferencesRepository @Inject constructor(
                     ?: DownloadDestinationMode.MOVIES,
                 customDownloadTreeUri = prefs[Keys.CUSTOM_DOWNLOAD_TREE_URI] ?: "",
                 customDownloadFolderLabel = prefs[Keys.CUSTOM_DOWNLOAD_FOLDER_LABEL] ?: "",
+                useRemoteServer = prefs[Keys.USE_REMOTE_SERVER] ?: false,
+                remoteServerUrl = prefs[Keys.REMOTE_SERVER_URL] ?: "",
+                remoteServerApiKey = prefs[Keys.REMOTE_SERVER_API_KEY] ?: "",
             )
         }
 
@@ -134,6 +143,17 @@ class UserPreferencesRepository @Inject constructor(
                 it[Keys.CUSTOM_DOWNLOAD_TREE_URI] = customTreeUri
                 it[Keys.CUSTOM_DOWNLOAD_FOLDER_LABEL] = customFolderLabel
             }
+        }
+    }
+
+    suspend fun setUseRemoteServer(enabled: Boolean) {
+        dataStore.edit { it[Keys.USE_REMOTE_SERVER] = enabled }
+    }
+
+    suspend fun setRemoteServerConfig(url: String, apiKey: String) {
+        dataStore.edit {
+            it[Keys.REMOTE_SERVER_URL] = url.trim()
+            it[Keys.REMOTE_SERVER_API_KEY] = apiKey.trim()
         }
     }
 }

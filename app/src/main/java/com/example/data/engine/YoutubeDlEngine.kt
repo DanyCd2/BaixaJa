@@ -10,14 +10,18 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -63,6 +67,7 @@ class YoutubeDlEngine @Inject constructor(
 
     @Volatile
     private var lastWinningYouTubeAttempt: YouTubeAttempt? = null
+    private val activeAttemptProcessIds = ConcurrentHashMap<String, String>()
 
     private val speedRegex = Regex("""at\s+([0-9.]+[KMGTP]?i?B/s)""", RegexOption.IGNORE_CASE)
 
@@ -71,6 +76,18 @@ class YoutubeDlEngine @Inject constructor(
     fun isYouTubeUrl(url: String): Boolean {
         val lower = url.lowercase()
         return lower.contains("youtube.com") || lower.contains("youtu.be/")
+    }
+
+    /**
+     * Returns true only for dedicated playlist URLs (/playlist?list=... or list= without a video id),
+     * so watch?v=ID&list=RD... links don't spend minutes paginating hundreds of mix entries.
+     */
+    fun isDedicatedPlaylistUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        if (lower.contains("/playlist")) return true
+        val hasList = lower.contains("list=")
+        val hasVideo = lower.contains("v=") || lower.contains("youtu.be/") || lower.contains("/shorts/")
+        return hasList && !hasVideo
     }
 
     fun hasSavedCookies(): Boolean = cookieStoreHelper.getCookiesFilePathOrNull() != null
@@ -195,6 +212,7 @@ class YoutubeDlEngine @Inject constructor(
         }
 
         val isYt = isYouTubeUrl(url)
+        val isPlaylistUrl = isDedicatedPlaylistUrl(url)
         val attemptChain: List<YouTubeAttempt> = if (isYt) {
             buildYouTubeAttemptChain()
         } else {
@@ -204,18 +222,24 @@ class YoutubeDlEngine @Inject constructor(
         var lastError: Throwable? = null
         for ((index, spec) in attemptChain.withIndex()) {
             if (isYt && index > 0) {
-                delay(450L)
+                delay(350L)
             }
             val attempt = runCatching {
                 val request = YoutubeDLRequest(url).apply {
                     addOption("--dump-single-json")
+                    addOption("--skip-download")
                     addOption("--no-warnings")
-                    addOption("--flat-playlist")
+                    if (isPlaylistUrl) {
+                        addOption("--flat-playlist")
+                    } else {
+                        addOption("--no-playlist")
+                    }
                     if (spec.forceIpv4) {
                         addOption("--force-ipv4")
                     }
-                    addOption("--socket-timeout", "15")
-                    addOption("--retries", "2")
+                    addOption("--socket-timeout", "10")
+                    addOption("--retries", "1")
+                    addOption("--extractor-retries", "1")
                     if (spec.extractorArgs != null) {
                         addOption("--extractor-args", spec.extractorArgs)
                     }
@@ -225,10 +249,32 @@ class YoutubeDlEngine @Inject constructor(
                         }
                     }
                 }
-                val response = if (!processId.isNullOrBlank()) {
-                    YoutubeDL.getInstance().execute(request, processId)
+                val attemptProcessId = if (!processId.isNullOrBlank()) {
+                    "${processId}_$index"
                 } else {
-                    YoutubeDL.getInstance().execute(request)
+                    "meta_tmp_${System.nanoTime()}"
+                }
+                if (!processId.isNullOrBlank()) {
+                    activeAttemptProcessIds[processId] = attemptProcessId
+                }
+                val timedOut = AtomicBoolean(false)
+                val response = coroutineScope {
+                    val watchdog = launch(Dispatchers.IO) {
+                        delay(METADATA_ATTEMPT_TIMEOUT_MS)
+                        timedOut.set(true)
+                        destroyProcess(attemptProcessId)
+                    }
+                    try {
+                        YoutubeDL.getInstance().execute(request, attemptProcessId)
+                    } finally {
+                        watchdog.cancel()
+                        if (!processId.isNullOrBlank()) {
+                            activeAttemptProcessIds.remove(processId, attemptProcessId)
+                        }
+                    }
+                }
+                if (timedOut.get()) {
+                    throw IllegalStateException("Tempo esgotado ao consultar este modo do servidor.")
                 }
                 val jsonOutput = response.out.trim()
                 if (jsonOutput.isBlank()) {
@@ -381,6 +427,10 @@ class YoutubeDlEngine @Inject constructor(
     }
 
     fun destroyProcess(processId: String) {
+        val childId = activeAttemptProcessIds.remove(processId)
+        if (!childId.isNullOrBlank()) {
+            runCatching { YoutubeDL.getInstance().destroyProcessById(childId) }
+        }
         runCatching {
             YoutubeDL.getInstance().destroyProcessById(processId)
         }
@@ -392,5 +442,6 @@ class YoutubeDlEngine @Inject constructor(
 
     private companion object {
         const val TAG = "YoutubeDlEngine"
+        const val METADATA_ATTEMPT_TIMEOUT_MS = 25_000L
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.PermMedia
@@ -28,6 +29,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -36,7 +38,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -75,6 +80,8 @@ fun SettingsScreen(
     onSetConcurrentFragments: (Int) -> Unit,
     onSetDestinationMode: (DownloadDestinationMode) -> Unit = {},
     onSetCustomFolder: (String, String) -> Unit = { _, _ -> },
+    onSetUseRemoteServer: (Boolean) -> Unit = {},
+    onSaveAndTestRemoteServer: (String, String) -> Unit = { _, _ -> },
     onUpdateEngineClicked: () -> Unit,
     onRefreshStorage: () -> Unit,
     onMessageShown: () -> Unit,
@@ -332,6 +339,86 @@ fun SettingsScreen(
                                     .heightIn(min = 48.dp)
                                     .testTag("dest_chip_custom"),
                             )
+                        }
+                    }
+                }
+            }
+
+            item {
+                var serverUrlInput by remember(preferences.remoteServerUrl) {
+                    mutableStateOf(preferences.remoteServerUrl)
+                }
+                var apiKeyInput by remember(preferences.remoteServerApiKey) {
+                    mutableStateOf(preferences.remoteServerApiKey)
+                }
+                SettingsSectionCard(title = stringResource(R.string.remote_server_section_title)) {
+                    ToggleRow(
+                        icon = Icons.Outlined.CloudQueue,
+                        title = stringResource(R.string.remote_server_toggle_title),
+                        subtitle = stringResource(R.string.remote_server_toggle_desc),
+                        checked = preferences.useRemoteServer,
+                        onCheckedChange = onSetUseRemoteServer,
+                        testTag = "remote_server_switch",
+                    )
+
+                    OutlinedTextField(
+                        value = serverUrlInput,
+                        onValueChange = { serverUrlInput = it },
+                        label = { Text(stringResource(R.string.remote_server_url_label)) },
+                        placeholder = { Text(stringResource(R.string.remote_server_url_placeholder)) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("remote_server_url_field"),
+                    )
+
+                    OutlinedTextField(
+                        value = apiKeyInput,
+                        onValueChange = { apiKeyInput = it },
+                        label = { Text(stringResource(R.string.remote_server_apikey_label)) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("remote_server_apikey_field"),
+                    )
+
+                    if (feedback.remoteServerStatus.isNotBlank()) {
+                        Text(
+                            text = feedback.remoteServerStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (feedback.remoteServerStatus.startsWith("Online")) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                            modifier = Modifier.testTag("remote_server_status_text"),
+                        )
+                    }
+
+                    Button(
+                        onClick = { onSaveAndTestRemoteServer(serverUrlInput, apiKeyInput) },
+                        enabled = !feedback.isTestingRemoteServer && serverUrlInput.isNotBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("remote_server_test_button"),
+                    ) {
+                        if (feedback.isTestingRemoteServer) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(stringResource(R.string.remote_server_testing))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.CloudQueue,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(stringResource(R.string.remote_server_test_btn))
                         }
                     }
                 }

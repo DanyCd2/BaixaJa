@@ -15,10 +15,12 @@ import androidx.work.WorkerParameters
 import com.example.MainActivity
 import com.example.R
 import com.example.data.engine.MetadataInfoCache
+import com.example.data.engine.RemoteServerClient
 import com.example.data.engine.YoutubeDlEngine
 import com.example.data.local.dao.DownloadDao
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.DataUsageRepository
+import com.example.data.util.CookieStoreHelper
 import com.example.data.util.MediaStoreSaver
 import com.example.data.util.NetworkMonitor
 import com.example.domain.model.DownloadDestinationMode
@@ -41,6 +43,8 @@ class DownloadWorker @AssistedInject constructor(
     @Assisted workerParams: WorkerParameters,
     private val downloadDao: DownloadDao,
     private val youtubeDlEngine: YoutubeDlEngine,
+    private val remoteServerClient: RemoteServerClient,
+    private val cookieStoreHelper: CookieStoreHelper,
     private val metadataInfoCache: MetadataInfoCache,
     private val mediaStoreSaver: MediaStoreSaver,
     private val dataUsageRepository: DataUsageRepository,
@@ -67,9 +71,18 @@ class DownloadWorker @AssistedInject constructor(
         val processId = "dl_$downloadId"
         val tempDir = File(appContext.filesDir, "downloads/$downloadId")
         val notifId = notificationIdFor(downloadId)
-        val cachedInfo = metadataInfoCache.getFresh(entity.url)
+        val remoteBaseUrl = if (prefs.useRemoteServer) {
+            RemoteServerClient.normalizeBaseUrl(prefs.remoteServerUrl)
+        } else {
+            null
+        }
+        val cachedInfo = if (remoteBaseUrl == null) metadataInfoCache.getFresh(entity.url) else null
 
-        val startupLabel = if (cachedInfo != null) "A iniciar rápido…" else "A ligar ao servidor…"
+        val startupLabel = when {
+            remoteBaseUrl != null -> "A ligar ao servidor…"
+            cachedInfo != null -> "A iniciar rápido…"
+            else -> "A ligar ao servidor…"
+        }
         downloadDao.updateProgress(
             id = downloadId,
             progress = entity.progressPercent,
@@ -130,7 +143,21 @@ class DownloadWorker @AssistedInject constructor(
         }
 
         val isYt = youtubeDlEngine.isYouTubeUrl(entity.url)
-        val downloadResult = try {
+        val downloadResult: kotlin.Result<File> = if (remoteBaseUrl != null) {
+            try {
+                runRemoteDownload(
+                    baseUrl = remoteBaseUrl,
+                    apiKey = prefs.remoteServerApiKey,
+                    entity = entity,
+                    outputDir = tempDir,
+                    isYouTube = isYt,
+                    onProgress = progressHandler,
+                )
+            } finally {
+                dbScope.cancel()
+            }
+        } else {
+            try {
             val initialAttempt = youtubeDlEngine.downloadMedia(
                 processId = processId,
                 url = entity.url,
@@ -224,8 +251,9 @@ class DownloadWorker @AssistedInject constructor(
             } else {
                 initialAttempt
             }
-        } finally {
-            dbScope.cancel()
+            } finally {
+                dbScope.cancel()
+            }
         }
 
         if (isStopped) {
@@ -461,6 +489,97 @@ class DownloadWorker @AssistedInject constructor(
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+    }
+
+    private suspend fun runRemoteDownload(
+        baseUrl: String,
+        apiKey: String,
+        entity: com.example.data.local.entity.DownloadEntity,
+        outputDir: File,
+        isYouTube: Boolean,
+        onProgress: (com.example.data.engine.DownloadProgressSnapshot) -> Unit,
+    ): kotlin.Result<File> {
+        val cookiesText = if (!isYouTube) {
+            cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
+                runCatching { File(path).readText(Charsets.UTF_8) }.getOrNull()
+            }
+        } else {
+            null
+        }
+        val startRes = remoteServerClient.startDownload(
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            videoUrl = entity.url,
+            formatSelector = entity.formatSelector,
+            isAudioOnly = entity.isAudioOnly,
+            title = entity.title,
+            cookiesText = cookiesText,
+        )
+        val jobId = startRes.getOrElse { return kotlin.Result.failure(it) }
+
+        try {
+            while (!isStopped) {
+                val status = remoteServerClient.getDownloadStatus(baseUrl, apiKey, jobId)
+                    .getOrElse { return kotlin.Result.failure(it) }
+                when (status.status) {
+                    "ready" -> {
+                        val fallbackExt = if (entity.isAudioOnly) "mp3" else "mp4"
+                        val fallbackName = status.filename.ifBlank {
+                            "${entity.title.ifBlank { "video" }}.$fallbackExt"
+                        }
+                        onProgress(
+                            com.example.data.engine.DownloadProgressSnapshot(
+                                percent = 0f,
+                                etaSeconds = -1L,
+                                speedText = "Transferindo para o celular…",
+                            ),
+                        )
+                        val fileRes = remoteServerClient.downloadResultFile(
+                            baseUrl = baseUrl,
+                            apiKey = apiKey,
+                            jobId = jobId,
+                            outputDir = outputDir,
+                            fallbackFilename = fallbackName,
+                            expectedBytes = status.filesize,
+                            onProgress = onProgress,
+                        )
+                        remoteServerClient.cancelJob(baseUrl, apiKey, jobId)
+                        return fileRes
+                    }
+                    "error" -> {
+                        remoteServerClient.cancelJob(baseUrl, apiKey, jobId)
+                        return kotlin.Result.failure(
+                            IllegalStateException(status.error.ifBlank { "Falha ao baixar no servidor." }),
+                        )
+                    }
+                    "processing" -> {
+                        onProgress(
+                            com.example.data.engine.DownloadProgressSnapshot(
+                                percent = 99f,
+                                etaSeconds = -1L,
+                                speedText = "Servidor processando…",
+                            ),
+                        )
+                    }
+                    else -> {
+                        val speedLabel = status.speed.ifBlank { "Servidor preparando…" }
+                        onProgress(
+                            com.example.data.engine.DownloadProgressSnapshot(
+                                percent = status.progress,
+                                etaSeconds = status.etaSeconds,
+                                speedText = "Servidor: $speedLabel",
+                            ),
+                        )
+                    }
+                }
+                kotlinx.coroutines.delay(1_200L)
+            }
+            remoteServerClient.cancelJob(baseUrl, apiKey, jobId)
+            return kotlin.Result.failure(IllegalStateException("Download interrompido."))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            remoteServerClient.cancelJob(baseUrl, apiKey, jobId)
+            throw e
+        }
     }
 
     companion object {

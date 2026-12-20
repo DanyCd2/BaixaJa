@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.engine.EngineState
 import com.example.data.engine.EngineUpdateResult
+import com.example.data.engine.RemoteServerClient
 import com.example.data.engine.YoutubeDlEngine
 import com.example.data.preferences.UserPreferences
 import com.example.data.preferences.UserPreferencesRepository
@@ -26,12 +27,15 @@ import javax.inject.Inject
 data class SettingsFeedback(
     val message: String? = null,
     val freeStorageLabel: String = "",
+    val isTestingRemoteServer: Boolean = false,
+    val remoteServerStatus: String = "",
 )
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val preferencesRepository: UserPreferencesRepository,
     private val youtubeDlEngine: YoutubeDlEngine,
+    private val remoteServerClient: RemoteServerClient,
     private val storageHelper: StorageHelper,
     dataUsageRepository: DataUsageRepository,
     val cookieStoreHelper: CookieStoreHelper,
@@ -108,6 +112,67 @@ class SettingsViewModel @Inject constructor(
                 customFolderLabel = label,
             )
             _feedback.update { it.copy(message = "Destino atualizado: $label") }
+        }
+    }
+
+    fun setUseRemoteServer(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setUseRemoteServer(enabled)
+            _feedback.update {
+                it.copy(
+                    message = if (enabled) {
+                        "Modo servidor externo ativado"
+                    } else {
+                        "Modo motor interno (celular) ativado"
+                    },
+                )
+            }
+        }
+    }
+
+    fun saveAndTestRemoteServer(url: String, apiKey: String) {
+        val normalized = RemoteServerClient.normalizeBaseUrl(url)
+        if (normalized == null) {
+            _feedback.update {
+                it.copy(
+                    remoteServerStatus = "URL inválida. Ex.: https://seu-servidor.onrender.com",
+                    message = "Informe uma URL válida do servidor",
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            preferencesRepository.setRemoteServerConfig(normalized, apiKey)
+            _feedback.update {
+                it.copy(
+                    isTestingRemoteServer = true,
+                    remoteServerStatus = "Testando conexão (pode acordar o Render)…",
+                )
+            }
+            val result = remoteServerClient.checkHealth(normalized, apiKey)
+            result.fold(
+                onSuccess = { info ->
+                    val ffmpegText = if (info.hasFfmpeg) "FFmpeg OK" else "sem FFmpeg"
+                    val statusMsg = "Online • yt-dlp ${info.ytDlpVersion} • $ffmpegText"
+                    _feedback.update {
+                        it.copy(
+                            isTestingRemoteServer = false,
+                            remoteServerStatus = statusMsg,
+                            message = "Servidor conectado: $statusMsg",
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val reason = err.localizedMessage ?: "Falha ao conectar"
+                    _feedback.update {
+                        it.copy(
+                            isTestingRemoteServer = false,
+                            remoteServerStatus = "Erro: $reason",
+                            message = "Não foi possível conectar ao servidor",
+                        )
+                    }
+                },
+            )
         }
     }
 

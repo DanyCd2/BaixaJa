@@ -203,6 +203,16 @@
     <string name="dest_reset_default">Usar padrão (Movies/BaixaJá)</string>
     <string name="dest_updated_toast">Destino atualizado: %1$s</string>
 
+    <!-- Remote Server (Render) -->
+    <string name="remote_server_section_title">Servidor externo (Render)</string>
+    <string name="remote_server_toggle_title">Usar servidor externo</string>
+    <string name="remote_server_toggle_desc">Analisa e processa na nuvem — bem mais leve no Redmi A5</string>
+    <string name="remote_server_url_label">URL do servidor</string>
+    <string name="remote_server_url_placeholder">https://seu-servidor.onrender.com</string>
+    <string name="remote_server_apikey_label">API Key (opcional)</string>
+    <string name="remote_server_test_btn">Salvar e testar conexão</string>
+    <string name="remote_server_testing">Testando (pode acordar o servidor)…</string>
+
     <!-- Notifications -->
     <string name="notification_channel_downloads">Downloads de vídeos</string>
     <string name="notification_channel_downloads_desc">Progresso, velocidade e controles dos downloads em segundo plano</string>

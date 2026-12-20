@@ -12,6 +12,8 @@ import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -24,6 +26,9 @@ class BaixaJaApplication : Application(), Configuration.Provider {
     @Inject
     lateinit var youtubeDlEngine: YoutubeDlEngine
 
+    @Inject
+    lateinit var preferencesRepository: com.example.data.preferences.UserPreferencesRepository
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val workManagerConfiguration: Configuration
@@ -35,7 +40,13 @@ class BaixaJaApplication : Application(), Configuration.Provider {
         super.onCreate()
         createDownloadNotificationChannel()
         appScope.launch {
-            youtubeDlEngine.initialize(autoUpdate = true)
+            val prefs = preferencesRepository.preferencesFlow.first()
+            val remoteConfigured = prefs.useRemoteServer &&
+                com.example.data.engine.RemoteServerClient.normalizeBaseUrl(prefs.remoteServerUrl) != null
+            if (!remoteConfigured) {
+                delay(1_200L)
+                youtubeDlEngine.initialize(autoUpdate = true)
+            }
         }
     }
 

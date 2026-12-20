@@ -2,10 +2,14 @@ package com.example.service
 
 import android.app.ActivityManager
 import android.content.Context
+import com.example.data.engine.RemoteServerClient
 import com.example.data.engine.YoutubeDlEngine
 import com.example.data.local.dao.AnalyzedVideoDao
 import com.example.data.local.entity.AnalyzedVideoEntity
+import com.example.data.preferences.UserPreferencesRepository
+import com.example.data.util.CookieStoreHelper
 import com.example.domain.model.VideoMetadata
+import com.example.domain.util.MetadataParser
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +21,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -81,6 +86,9 @@ class MetadataAnalysisManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val analyzedVideoDao: AnalyzedVideoDao,
     private val youtubeDlEngine: YoutubeDlEngine,
+    private val remoteServerClient: RemoteServerClient,
+    private val preferencesRepository: UserPreferencesRepository,
+    private val cookieStoreHelper: CookieStoreHelper,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json {
@@ -223,7 +231,35 @@ class MetadataAnalysisManager @Inject constructor(
                         }
                     }
                     analyzedVideoDao.updateStatus(id = id, status = STATUS_ANALYZING, errorMessage = null)
-                    val result = youtubeDlEngine.fetchMetadata(url = url, processId = processId)
+                    val prefs = preferencesRepository.preferencesFlow.first()
+                    val remoteBaseUrl = if (prefs.useRemoteServer) {
+                        RemoteServerClient.normalizeBaseUrl(prefs.remoteServerUrl)
+                    } else {
+                        null
+                    }
+                    val result: Result<VideoMetadata> = if (remoteBaseUrl != null) {
+                        val cookiesText = if (!isYouTube) {
+                            cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
+                                runCatching { java.io.File(path).readText(Charsets.UTF_8) }.getOrNull()
+                            }
+                        } else {
+                            null
+                        }
+                        remoteServerClient.analyze(
+                            baseUrl = remoteBaseUrl,
+                            apiKey = prefs.remoteServerApiKey,
+                            videoUrl = url,
+                            cookiesText = cookiesText,
+                        ).mapCatching { rawJson ->
+                            val metadata = MetadataParser.parseJson(url, rawJson)
+                            if (metadata.isDrmProtected) {
+                                throw IllegalStateException("Este vídeo possui proteção DRM e não pode ser baixado.")
+                            }
+                            metadata
+                        }
+                    } else {
+                        youtubeDlEngine.fetchMetadata(url = url, processId = processId)
+                    }
                     if (isYouTube) {
                         lastYouTubeRequestMs = System.currentTimeMillis()
                     }

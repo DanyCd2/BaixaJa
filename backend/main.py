@@ -1,0 +1,588 @@
+import base64
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+from urllib.parse import urlparse
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+app = FastAPI(title="BaixaJá Server", version="1.0.0")
+
+API_KEY = os.environ.get("API_KEY", "").strip()
+MAX_CONCURRENT_DOWNLOADS = max(1, min(4, int(os.environ.get("MAX_CONCURRENT_DOWNLOADS", "2"))))
+JOB_TTL_SECONDS = max(300, int(os.environ.get("JOB_TTL_SECONDS", "1200")))
+JOBS_ROOT = Path(tempfile.gettempdir()) / "baixaja_jobs"
+CACHE_ROOT = Path(tempfile.gettempdir()) / "baixaja_info_cache"
+JOBS_ROOT.mkdir(parents=True, exist_ok=True)
+CACHE_ROOT.mkdir(parents=True, exist_ok=True)
+
+SPEED_REGEX = re.compile(r"at\s+([0-9.]+[KMGTP]?i?B/s)", re.IGNORECASE)
+PROGRESS_REGEX = re.compile(r"\[download\]\s+([0-9]+(?:\.[0-9]+)?)%")
+ETA_REGEX = re.compile(r"ETA\s+(?:(\d+):)?(\d{1,2}):(\d{2})", re.IGNORECASE)
+
+download_semaphore = threading.Semaphore(MAX_CONCURRENT_DOWNLOADS)
+youtube_lock = threading.Lock()
+last_youtube_hit_ts = 0.0
+jobs_lock = threading.Lock()
+jobs: Dict[str, dict] = {}
+processes: Dict[str, subprocess.Popen] = {}
+
+
+class AnalyzeRequest(BaseModel):
+    url: str = Field(..., min_length=4, max_length=2048)
+    cookies_text: Optional[str] = Field(default=None, max_length=500_000)
+
+
+class DownloadRequest(BaseModel):
+    url: str = Field(..., min_length=4, max_length=2048)
+    format_selector: str = Field(default="bestvideo+bestaudio/best", max_length=512)
+    is_audio_only: bool = False
+    title: str = Field(default="", max_length=256)
+    cookies_text: Optional[str] = Field(default=None, max_length=500_000)
+
+
+def verify_api_key(x_api_key: Optional[str] = Header(default=None)) -> None:
+    if not API_KEY:
+        return
+    if not x_api_key or not hmac.compare_digest(x_api_key.strip(), API_KEY):
+        raise HTTPException(status_code=401, detail="API key inválida ou ausente.")
+
+
+def validate_public_url(raw_url: str) -> str:
+    url = raw_url.strip()
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="URL inválida. Use http:// ou https://")
+    host = parsed.hostname.lower()
+    if host in ("localhost", "localhost.localdomain"):
+        raise HTTPException(status_code=400, detail="Host não permitido.")
+    try:
+        infos = socket.getaddrinfo(host, None)
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if (
+                ip.is_private
+                or ip.is_loopback
+                or ip.is_link_local
+                or ip.is_reserved
+                or ip.is_multicast
+            ):
+                raise HTTPException(status_code=400, detail="Endereço de rede não permitido.")
+    except HTTPException:
+        raise
+    except OSError:
+        # Let yt-dlp surface clear DNS errors if hostname cannot resolve right now.
+        pass
+    return url
+
+
+def is_youtube_url(url: str) -> bool:
+    lower = url.lower()
+    return "youtube.com" in lower or "youtu.be/" in lower
+
+
+def is_dedicated_playlist_url(url: str) -> bool:
+    lower = url.lower()
+    if "/playlist" in lower:
+        return True
+    has_list = "list=" in lower
+    has_video = ("v=" in lower) or ("youtu.be/" in lower) or ("/shorts/" in lower)
+    return has_list and not has_video
+
+
+def sanitize_filename(raw: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\n\r]+', "_", (raw or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    return (cleaned[:90] or f"video_{int(time.time())}")
+
+
+def _get_env_cookies_text() -> Optional[str]:
+    b64 = os.environ.get("YOUTUBE_COOKIES_B64", "").strip()
+    if not b64:
+        return None
+    try:
+        return base64.b64decode(b64).decode("utf-8", errors="ignore").strip() or None
+    except Exception:
+        return None
+
+
+def _write_temp_cookies(cookies_text: Optional[str], work_dir: Path) -> Optional[Path]:
+    content = (cookies_text or "").strip() or _get_env_cookies_text()
+    if not content:
+        return None
+    path = work_dir / "cookies.txt"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def _cache_key(url: str) -> str:
+    return hashlib.sha256(url.strip().encode("utf-8")).hexdigest()[:24]
+
+
+def _save_info_cache(url: str, raw_json: str, client_args: Optional[str]) -> None:
+    try:
+        key = _cache_key(url)
+        (CACHE_ROOT / f"{key}.json").write_text(raw_json, encoding="utf-8")
+        meta_path = CACHE_ROOT / f"{key}.client"
+        if client_args:
+            meta_path.write_text(client_args, encoding="utf-8")
+        elif meta_path.exists():
+            meta_path.unlink()
+    except Exception:
+        pass
+
+
+def _load_info_cache(url: str) -> Optional[Tuple[Path, Optional[str]]]:
+    key = _cache_key(url)
+    json_path = CACHE_ROOT / f"{key}.json"
+    if not json_path.exists():
+        return None
+    if (time.time() - json_path.stat().st_mtime) > 1800:
+        json_path.unlink(missing_ok=True)
+        (CACHE_ROOT / f"{key}.client").unlink(missing_ok=True)
+        return None
+    client_path = CACHE_ROOT / f"{key}.client"
+    client_args = client_path.read_text(encoding="utf-8").strip() if client_path.exists() else None
+    return json_path, (client_args or None)
+
+
+def _youtube_attempt_chain(
+    preferred_args: Optional[str],
+    has_cookies: bool,
+) -> List[Tuple[Optional[str], bool]]:
+    chain: List[Tuple[Optional[str], bool]] = []
+    if preferred_args:
+        chain.append((preferred_args, False))
+    chain.extend([
+        ("youtube:player_client=android_vr", False),
+        ("youtube:player_client=tv_simply,default,-tv", False),
+        ("youtube:player_client=android,ios,mweb", False),
+        (None, False),
+    ])
+    if has_cookies:
+        chain.append((None, True))
+    seen = set()
+    unique: List[Tuple[Optional[str], bool]] = []
+    for item in chain:
+        if item not in seen:
+            seen.add(item)
+            unique.append(item)
+    return unique
+
+
+def _is_non_retryable(error_text: str) -> bool:
+    lower = (error_text or "").lower()
+    return any(
+        token in lower
+        for token in (
+            "drm",
+            "widevine",
+            "fairplay",
+            "members-only",
+            "join this channel",
+            "in your country",
+            "geo-restricted",
+            "video unavailable",
+            "has been removed",
+            "does not exist",
+        )
+    )
+
+
+def _parse_eta_seconds(line: str) -> int:
+    match = ETA_REGEX.search(line)
+    if not match:
+        return -1
+    hours = int(match.group(1) or 0)
+    minutes = int(match.group(2) or 0)
+    seconds = int(match.group(3) or 0)
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def _get_yt_dlp_version() -> str:
+    try:
+        out = subprocess.check_output(["yt-dlp", "--version"], text=True, timeout=10)
+        return out.strip()
+    except Exception:
+        return "unknown"
+
+
+def _has_ffmpeg() -> bool:
+    return shutil.which("ffmpeg") is not None
+
+
+def _cleanup_expired_jobs() -> None:
+    while True:
+        time.sleep(120)
+        now = time.time()
+        expired_ids: List[str] = []
+        with jobs_lock:
+            for jid, data in list(jobs.items()):
+                if now - data.get("updated_at", now) > JOB_TTL_SECONDS:
+                    expired_ids.append(jid)
+            for jid in expired_ids:
+                jobs.pop(jid, None)
+                proc = processes.pop(jid, None)
+                if proc and proc.poll() is None:
+                    proc.terminate()
+        for jid in expired_ids:
+            shutil.rmtree(JOBS_ROOT / jid, ignore_errors=True)
+        for p in CACHE_ROOT.glob("*"):
+            try:
+                if now - p.stat().st_mtime > 2400:
+                    p.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+threading.Thread(target=_cleanup_expired_jobs, daemon=True).start()
+
+
+@app.get("/health")
+def health():
+    return {
+        "ok": True,
+        "yt_dlp_version": _get_yt_dlp_version(),
+        "ffmpeg": _has_ffmpeg(),
+        "auth_required": bool(API_KEY),
+    }
+
+
+@app.post("/analyze", dependencies=[Depends(verify_api_key)])
+def analyze(req: AnalyzeRequest):
+    url = validate_public_url(req.url)
+    work_dir = Path(tempfile.mkdtemp(prefix="analyze_", dir=str(CACHE_ROOT)))
+    try:
+        cookie_path = _write_temp_cookies(req.cookies_text, work_dir)
+        is_yt = is_youtube_url(url)
+        is_playlist = is_dedicated_playlist_url(url)
+
+        attempts = (
+            _youtube_attempt_chain(None, has_cookies=cookie_path is not None)
+            if is_yt
+            else [(None, cookie_path is not None)]
+        )
+
+        last_err = ""
+        for idx, (extractor_args, use_cookies) in enumerate(attempts):
+            if is_yt:
+                with youtube_lock:
+                    global last_youtube_hit_ts
+                    elapsed = time.time() - last_youtube_hit_ts
+                    if elapsed < 0.5:
+                        time.sleep(0.5 - elapsed)
+                    last_youtube_hit_ts = time.time()
+            if idx > 0:
+                time.sleep(0.3)
+
+            cmd = [
+                "yt-dlp",
+                "--dump-single-json",
+                "--skip-download",
+                "--no-warnings",
+                "--socket-timeout", "10",
+                "--retries", "1",
+                "--extractor-retries", "1",
+            ]
+            if is_playlist:
+                cmd.append("--flat-playlist")
+            else:
+                cmd.append("--no-playlist")
+            if extractor_args:
+                cmd.extend(["--extractor-args", extractor_args])
+            if use_cookies and cookie_path and cookie_path.exists():
+                cmd.extend(["--cookies", str(cookie_path)])
+            cmd.append(url)
+
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=35,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                last_err = "Tempo esgotado ao consultar o vídeo."
+                continue
+
+            raw_out = (proc.stdout or "").strip()
+            if proc.returncode == 0 and raw_out:
+                try:
+                    parsed = json.loads(raw_out)
+                    is_pl_obj = parsed.get("_type") == "playlist"
+                    if not is_pl_obj:
+                        _save_info_cache(url, raw_out, extractor_args)
+                except Exception:
+                    pass
+                return {"ok": True, "raw_json": raw_out, "client": extractor_args or "default"}
+
+            last_err = (proc.stderr or raw_out or "Falha ao analisar link.").strip()
+            if _is_non_retryable(last_err):
+                break
+
+        raise HTTPException(status_code=502, detail=last_err[:500])
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def _update_job(job_id: str, **fields) -> None:
+    with jobs_lock:
+        if job_id in jobs:
+            jobs[job_id].update(fields)
+            jobs[job_id]["updated_at"] = time.time()
+
+
+def _run_download_job(job_id: str, req: DownloadRequest, url: str) -> None:
+    job_dir = JOBS_ROOT / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    cookie_path = _write_temp_cookies(req.cookies_text, job_dir)
+    is_yt = is_youtube_url(url)
+    has_ffmpeg = _has_ffmpeg()
+
+    with download_semaphore:
+        with jobs_lock:
+            if jobs.get(job_id, {}).get("cancelled"):
+                shutil.rmtree(job_dir, ignore_errors=True)
+                return
+
+        _update_job(job_id, status="downloading", progress=0.0, speed="Iniciando…")
+
+        cached = _load_info_cache(url)
+        attempts: List[Tuple[Optional[Path], Optional[str], bool]] = []
+        if cached:
+            attempts.append((cached[0], cached[1], False))
+        if is_yt:
+            for ext_args, use_cookies in _youtube_attempt_chain(
+                cached[1] if cached else None,
+                has_cookies=cookie_path is not None,
+            ):
+                attempts.append((None, ext_args, use_cookies))
+        else:
+            attempts.append((None, None, cookie_path is not None))
+
+        output_template = str(job_dir / "%(title).80s [%(id)s].%(ext)s")
+        last_error = "Falha ao baixar no servidor."
+
+        for info_file, extractor_args, use_cookies in attempts:
+            with jobs_lock:
+                if jobs.get(job_id, {}).get("cancelled"):
+                    shutil.rmtree(job_dir, ignore_errors=True)
+                    return
+
+            cmd = [
+                "yt-dlp",
+                "--newline",
+                "--no-mtime",
+                "--no-playlist",
+                "--no-warnings",
+                "--socket-timeout", "20",
+                "--retries", "3",
+                "--fragment-retries", "5",
+                "--concurrent-fragments", "6",
+                "--buffer-size", "16K",
+                "--http-chunk-size", "10M",
+                "-o", output_template,
+            ]
+            if info_file and info_file.exists():
+                cmd.extend(["--load-info-json", str(info_file)])
+            elif extractor_args:
+                cmd.extend(["--extractor-args", extractor_args])
+
+            if req.is_audio_only:
+                if has_ffmpeg:
+                    cmd.extend([
+                        "-f", req.format_selector or "bestaudio/best",
+                        "-x",
+                        "--audio-format", "mp3",
+                        "--audio-quality", "0",
+                    ])
+                else:
+                    cmd.extend(["-f", "bestaudio[ext=m4a]/bestaudio/best"])
+            else:
+                if has_ffmpeg:
+                    cmd.extend([
+                        "-f", req.format_selector or "bestvideo+bestaudio/best",
+                        "--merge-output-format", "mp4",
+                    ])
+                else:
+                    cmd.extend(["-f", "best[ext=mp4]/best"])
+
+            if use_cookies and cookie_path and cookie_path.exists():
+                cmd.extend(["--cookies", str(cookie_path)])
+
+            if not (info_file and info_file.exists()):
+                cmd.append(url)
+
+            stderr_tail: List[str] = []
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+                with jobs_lock:
+                    processes[job_id] = proc
+
+                assert proc.stdout is not None
+                for raw_line in proc.stdout:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    pm = PROGRESS_REGEX.search(line)
+                    if pm:
+                        pct = max(0.0, min(100.0, float(pm.group(1))))
+                        sm = SPEED_REGEX.search(line)
+                        speed = sm.group(1) if sm else ""
+                        eta = _parse_eta_seconds(line)
+                        _update_job(
+                            job_id,
+                            status="downloading",
+                            progress=pct,
+                            speed=speed,
+                            eta_seconds=eta,
+                        )
+                    elif "[Merger]" in line or "[ExtractAudio]" in line:
+                        _update_job(job_id, status="processing", progress=99.0, speed="Processando…")
+                    else:
+                        stderr_tail.append(line)
+                        if len(stderr_tail) > 12:
+                            stderr_tail.pop(0)
+
+                ret = proc.wait()
+            except Exception as exc:
+                last_error = str(exc)
+                continue
+            finally:
+                with jobs_lock:
+                    processes.pop(job_id, None)
+
+            with jobs_lock:
+                if jobs.get(job_id, {}).get("cancelled"):
+                    shutil.rmtree(job_dir, ignore_errors=True)
+                    return
+
+            if ret == 0:
+                media_files = [
+                    p for p in job_dir.iterdir()
+                    if p.is_file()
+                    and p.name != "cookies.txt"
+                    and not p.name.endswith(".part")
+                    and not p.name.endswith(".ytdl")
+                ]
+                if media_files:
+                    best = max(media_files, key=lambda p: p.stat().st_mtime)
+                    ext = best.suffix.lstrip(".") or ("mp3" if req.is_audio_only else "mp4")
+                    base_title = sanitize_filename(req.title) if req.title.strip() else sanitize_filename(best.stem)
+                    display_filename = f"{base_title}.{ext}"
+                    _update_job(
+                        job_id,
+                        status="ready",
+                        progress=100.0,
+                        speed="Pronto",
+                        eta_seconds=0,
+                        filepath=str(best),
+                        filename=display_filename,
+                        filesize=best.stat().st_size,
+                        error="",
+                    )
+                    return
+
+            last_error = "\n".join(stderr_tail[-4:]).strip() or f"yt-dlp saiu com código {ret}"
+            if _is_non_retryable(last_error):
+                break
+
+        _update_job(job_id, status="error", error=last_error[:400], speed="")
+
+
+@app.post("/download", dependencies=[Depends(verify_api_key)])
+def start_download(req: DownloadRequest):
+    url = validate_public_url(req.url)
+    job_id = uuid.uuid4().hex
+    with jobs_lock:
+        jobs[job_id] = {
+            "job_id": job_id,
+            "status": "queued",
+            "progress": 0.0,
+            "speed": "Na fila do servidor…",
+            "eta_seconds": -1,
+            "filename": "",
+            "filesize": 0,
+            "filepath": "",
+            "error": "",
+            "cancelled": False,
+            "updated_at": time.time(),
+        }
+    t = threading.Thread(target=_run_download_job, args=(job_id, req, url), daemon=True)
+    t.start()
+    return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/download/{job_id}/status", dependencies=[Depends(verify_api_key)])
+def download_status(job_id: str):
+    with jobs_lock:
+        data = jobs.get(job_id)
+        if not data:
+            raise HTTPException(status_code=404, detail="Job não encontrado ou expirado.")
+        return {
+            "job_id": data["job_id"],
+            "status": data["status"],
+            "progress": data["progress"],
+            "speed": data["speed"],
+            "eta_seconds": data["eta_seconds"],
+            "filename": data["filename"],
+            "filesize": data["filesize"],
+            "error": data["error"],
+        }
+
+
+@app.get("/download/{job_id}/file", dependencies=[Depends(verify_api_key)])
+def download_file(job_id: str):
+    with jobs_lock:
+        data = jobs.get(job_id)
+        if not data:
+            raise HTTPException(status_code=404, detail="Arquivo não encontrado ou expirado.")
+        if data["status"] != "ready" or not data["filepath"]:
+            raise HTTPException(status_code=409, detail="Arquivo ainda não está pronto.")
+        filepath = Path(data["filepath"])
+        filename = data["filename"] or filepath.name
+        data["updated_at"] = time.time()
+
+    if not filepath.exists():
+        raise HTTPException(status_code=404, detail="Arquivo removido do servidor.")
+
+    return FileResponse(
+        path=str(filepath),
+        filename=filename,
+        media_type="application/octet-stream",
+    )
+
+
+@app.delete("/download/{job_id}", dependencies=[Depends(verify_api_key)])
+def cancel_download(job_id: str):
+    with jobs_lock:
+        data = jobs.get(job_id)
+        if data:
+            data["cancelled"] = True
+        jobs.pop(job_id, None)
+        proc = processes.pop(job_id, None)
+        if proc and proc.poll() is None:
+            proc.terminate()
+    shutil.rmtree(JOBS_ROOT / job_id, ignore_errors=True)
+    return {"ok": True}

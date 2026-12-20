@@ -338,6 +338,8 @@ class MainActivity : ComponentActivity() {
                                 onSetConcurrentFragments = vm::setConcurrentFragments,
                                 onSetDestinationMode = vm::setDownloadDestinationMode,
                                 onSetCustomFolder = vm::setCustomDownloadFolder,
+                                onSetUseRemoteServer = vm::setUseRemoteServer,
+                                onSaveAndTestRemoteServer = vm::saveAndTestRemoteServer,
                                 onUpdateEngineClicked = vm::updateYoutubeDlNow,
                                 onRefreshStorage = vm::refreshStorage,
                                 onMessageShown = vm::clearMessage,
