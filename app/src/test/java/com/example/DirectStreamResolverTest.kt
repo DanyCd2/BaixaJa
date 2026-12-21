@@ -355,4 +355,14 @@ class DirectStreamResolverTest {
             com.example.data.engine.FormatSizeProber.isProbeableHttpUrl("https://cdn.example.com/live.m3u8", "m3u8_native"),
         )
     }
+
+    @Test
+    fun `innertube fast mode accepts HD or multiple resolutions and rejects single 360p`() {
+        assertEquals(false, com.example.data.engine.YouTubeInnertubeFallback.isAcceptableFastResult(0, 0))
+        assertEquals(false, com.example.data.engine.YouTubeInnertubeFallback.isAcceptableFastResult(1, 360))
+        assertEquals(false, com.example.data.engine.YouTubeInnertubeFallback.isAcceptableFastResult(1, 240))
+        assertEquals(true, com.example.data.engine.YouTubeInnertubeFallback.isAcceptableFastResult(1, 720))
+        assertEquals(true, com.example.data.engine.YouTubeInnertubeFallback.isAcceptableFastResult(2, 360))
+        assertEquals(true, com.example.data.engine.YouTubeInnertubeFallback.isAcceptableFastResult(3, 1080))
+    }
 }

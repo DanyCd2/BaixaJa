@@ -264,6 +264,7 @@ class RemoteServerClient @Inject constructor() {
         outputDir: File,
         fallbackFilename: String,
         expectedBytes: Long,
+        isCancelled: () -> Boolean = { false },
         onProgress: (DownloadProgressSnapshot) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -298,6 +299,9 @@ class RemoteServerClient @Inject constructor() {
                 body.byteStream().use { input ->
                     FileOutputStream(tmpFile).use { output ->
                         while (true) {
+                            if (isCancelled()) {
+                                throw kotlinx.coroutines.CancellationException("Download pausado.")
+                            }
                             val count = input.read(buffer)
                             if (count <= 0) break
                             output.write(buffer, 0, count)

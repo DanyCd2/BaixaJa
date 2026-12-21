@@ -6,6 +6,7 @@ import com.example.data.engine.FormatSizeProber
 import com.example.data.engine.MetadataInfoCache
 import com.example.data.engine.RemoteServerClient
 import com.example.data.engine.RemoteUnreachableException
+import com.example.data.engine.YouTubeInnertubeFallback
 import com.example.data.engine.YoutubeDlEngine
 import com.example.data.local.dao.AnalyzedVideoDao
 import com.example.data.local.entity.AnalyzedVideoEntity
@@ -20,7 +21,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -93,6 +96,7 @@ class MetadataAnalysisManager @Inject constructor(
     private val remoteServerClient: RemoteServerClient,
     private val metadataInfoCache: MetadataInfoCache,
     private val formatSizeProber: FormatSizeProber,
+    private val innertubeFallback: YouTubeInnertubeFallback,
     private val preferencesRepository: UserPreferencesRepository,
     private val cookieStoreHelper: CookieStoreHelper,
     private val networkMonitor: NetworkMonitor,
@@ -256,7 +260,36 @@ class MetadataAnalysisManager @Inject constructor(
                     } else {
                         null
                     }
-                    val result: Result<VideoMetadata> = if (remoteBaseUrl != null) {
+                    val isDedicatedPlaylist = youtubeDlEngine.isDedicatedPlaylistUrl(url)
+                    // Option 1: Try fast cookieless Innertube HTTP first for single YouTube videos
+                    // (1–3s, zero Python/Deno startup, URLs already bound to the phone's IP to avoid 403).
+                    // Strictly rejects <= 360p single-resolution results and falls back to Render/yt-dlp.
+                    val fastInnertubeResult: Result<VideoMetadata>? = if (
+                        isYouTube && !isDedicatedPlaylist && networkMonitor.isConnected()
+                    ) {
+                        innertubeFallback.fetchMetadataAndRawJson(url = url, fastMode = true)
+                            .mapCatching { (metadata, rawJson) ->
+                                if (metadata.isDrmProtected) {
+                                    throw IllegalStateException("Este vídeo possui proteção DRM e não pode ser baixado.")
+                                }
+                                metadataInfoCache.put(
+                                    url = url,
+                                    rawJson = rawJson,
+                                    extractorArgs = null,
+                                )
+                                metadata
+                            }
+                    } else {
+                        null
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val fastErrMsg = fastInnertubeResult?.exceptionOrNull()?.message.orEmpty().lowercase()
+                    val fastConfirmedDrm = "drm" in fastErrMsg || "widevine" in fastErrMsg || "fairplay" in fastErrMsg
+                    val result: Result<VideoMetadata> = if (
+                        fastInnertubeResult != null && (fastInnertubeResult.isSuccess || fastConfirmedDrm)
+                    ) {
+                        fastInnertubeResult
+                    } else if (remoteBaseUrl != null) {
                         val cookiesText = cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
                             runCatching { java.io.File(path).readText(Charsets.UTF_8) }.getOrNull()
                         }
@@ -429,8 +462,8 @@ class MetadataAnalysisManager @Inject constructor(
                 val memInfo = ActivityManager.MemoryInfo()
                 am?.getMemoryInfo(memInfo)
                 val totalGb = memInfo.totalMem / (1024.0 * 1024.0 * 1024.0)
-                if (am?.isLowRamDevice == true || (totalGb > 0.0 && totalGb <= 4.5)) 2 else 4
-            }.getOrDefault(2)
+                if (am?.isLowRamDevice == true || (totalGb > 0.0 && totalGb <= 4.5)) 1 else 3
+            }.getOrDefault(1)
         }
     }
 }

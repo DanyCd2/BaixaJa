@@ -23,6 +23,7 @@ import com.example.data.engine.HttpExpiredException
 import com.example.data.engine.MetadataInfoCache
 import com.example.data.engine.RemoteServerClient
 import com.example.data.engine.RemoteUnreachableException
+import com.example.data.engine.YouTubeInnertubeFallback
 import com.example.data.engine.YoutubeDlEngine
 import com.example.data.local.dao.DownloadDao
 import com.example.data.preferences.UserPreferencesRepository
@@ -53,6 +54,7 @@ class DownloadWorker @AssistedInject constructor(
     private val youtubeDlEngine: YoutubeDlEngine,
     private val remoteServerClient: RemoteServerClient,
     private val directStreamDownloader: DirectStreamDownloader,
+    private val innertubeFallback: YouTubeInnertubeFallback,
     private val cookieStoreHelper: CookieStoreHelper,
     private val metadataInfoCache: MetadataInfoCache,
     private val mediaStoreSaver: MediaStoreSaver,
@@ -73,7 +75,7 @@ class DownloadWorker @AssistedInject constructor(
         val prefs = preferencesRepository.preferencesFlow.first()
         val requireWifi = entity.wifiOnly || prefs.wifiOnly
         if (!networkMonitor.isConnected() || (requireWifi && !networkMonitor.isWifi())) {
-            downloadDao.updateStatus(downloadId, DownloadStatus.PAUSED.name, "Aguardando rede")
+            downloadDao.updateStatus(downloadId, DownloadStatus.QUEUED.name, "Aguardando rede")
             return Result.retry()
         }
 
@@ -101,11 +103,12 @@ class DownloadWorker @AssistedInject constructor(
             etaSeconds = -1L,
             status = DownloadStatus.DOWNLOADING.name,
         )
+        val initialProgressInt = entity.progressPercent.toInt().coerceIn(0, 100)
         val foregroundOk = runCatching {
-            setForeground(createForegroundInfo(notifId, downloadId, entity.title, 0, startupLabel))
+            setForeground(createForegroundInfo(notifId, downloadId, entity.title, initialProgressInt, startupLabel))
         }.isSuccess
         if (!foregroundOk) {
-            updateProgressNotification(notifId, downloadId, entity.title, 0, startupLabel)
+            updateProgressNotification(notifId, downloadId, entity.title, initialProgressInt, startupLabel)
         }
 
         var lastDbUpdate = 0L
@@ -218,6 +221,22 @@ class DownloadWorker @AssistedInject constructor(
             youtubeDlEngine.destroyProcess(processId)
             val latest = downloadDao.getById(downloadId)
             if (latest?.status == DownloadStatus.PAUSED.name) {
+                lastDbProgress?.let { snap ->
+                    val est = when {
+                        snap.downloadedBytes >= 0L -> snap.downloadedBytes
+                        entity.estimatedBytes > 0L ->
+                            ((snap.percent / 100f) * entity.estimatedBytes).roundToLong()
+                        else -> latest.downloadedBytes
+                    }
+                    downloadDao.updateProgress(
+                        id = downloadId,
+                        progress = maxOf(snap.percent, latest.progressPercent),
+                        downloadedBytes = maxOf(est, latest.downloadedBytes),
+                        speedText = "",
+                        etaSeconds = -1L,
+                        status = DownloadStatus.PAUSED.name,
+                    )
+                }
                 showPausedNotification(notifId, downloadId, entity.title)
             }
             return Result.success()
@@ -303,8 +322,8 @@ class DownloadWorker @AssistedInject constructor(
                 if (isNetworkIssue) {
                     downloadDao.updateStatus(
                         downloadId,
-                        DownloadStatus.PAUSED.name,
-                        "Pausado: sem internet. Retomará automaticamente.",
+                        DownloadStatus.QUEUED.name,
+                        "Aguardando internet para retomar automaticamente.",
                     )
                     showPausedNotification(notifId, downloadId, entity.title)
                     Result.retry()
@@ -522,6 +541,7 @@ class DownloadWorker @AssistedInject constructor(
                             outputDir = outputDir,
                             fallbackFilename = fallbackName,
                             expectedBytes = status.filesize,
+                            isCancelled = { isStopped },
                             onProgress = onProgress,
                         )
                         remoteServerClient.cancelJob(baseUrl, apiKey, jobId)
@@ -577,6 +597,7 @@ class DownloadWorker @AssistedInject constructor(
         onProgress: (com.example.data.engine.DownloadProgressSnapshot) -> Unit,
     ): kotlin.Result<File> {
         var refreshedOnce = false
+        var previousPlanSignature: String? = null
         var cachedRawJson: String? = metadataInfoCache.getFresh(entity.url)?.infoJsonFile?.let { file ->
             runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
         }
@@ -585,14 +606,27 @@ class DownloadWorker @AssistedInject constructor(
             runCatching { File(path).readText(Charsets.UTF_8) }.getOrNull()
         }
 
-        suspend fun fetchFreshFromServer(): kotlin.Result<String> {
+        suspend fun fetchFreshMetadataJson(): kotlin.Result<String> {
+            val savedPct = entity.progressPercent.coerceIn(0f, 99f)
             onProgress(
                 com.example.data.engine.DownloadProgressSnapshot(
-                    percent = 0f,
+                    percent = savedPct,
                     etaSeconds = -1L,
-                    speedText = "Analisando link no servidor…",
+                    speedText = if (isYouTube) "Atualizando link do vídeo…" else "Analisando link no servidor…",
+                    downloadedBytes = entity.downloadedBytes,
+                    totalBytes = entity.estimatedBytes,
                 ),
             )
+            if (isYouTube) {
+                val fastRes = innertubeFallback.fetchMetadataAndRawJson(url = entity.url, fastMode = true)
+                    .map { it.second }
+                if (fastRes.isSuccess) {
+                    fastRes.onSuccess { rawJson ->
+                        metadataInfoCache.put(url = entity.url, rawJson = rawJson, extractorArgs = null)
+                    }
+                    return fastRes
+                }
+            }
             val res = remoteServerClient.analyze(
                 baseUrl = baseUrl,
                 apiKey = apiKey,
@@ -606,7 +640,7 @@ class DownloadWorker @AssistedInject constructor(
         }
 
         while (true) {
-            val rawJson = cachedRawJson ?: fetchFreshFromServer().getOrElse { err ->
+            val rawJson = cachedRawJson ?: fetchFreshMetadataJson().getOrElse { err ->
                 if (!networkMonitor.isConnected() || isStopped) {
                     return kotlin.Result.failure(err)
                 }
@@ -619,6 +653,17 @@ class DownloadWorker @AssistedInject constructor(
                 formatSelector = entity.formatSelector,
                 isAudioOnly = entity.isAudioOnly,
             )
+            val currentPlanSignature = when (plan) {
+                is DirectStreamPlan.Single -> "single:${plan.target.formatId}:${plan.target.ext}"
+                is DirectStreamPlan.Muxed ->
+                    "mux:${plan.video.formatId}:${plan.video.ext}+${plan.audio.formatId}:${plan.audio.ext}"
+                is DirectStreamPlan.Unsupported -> null
+            }
+            if (previousPlanSignature != null && currentPlanSignature != null && currentPlanSignature != previousPlanSignature) {
+                // Format changed after link refresh: avoid appending incompatible bytes to old .part files.
+                clearDirectTempFiles(outputDir, entity.id)
+            }
+            previousPlanSignature = currentPlanSignature
 
             val directRes: kotlin.Result<File> = when (plan) {
                 is DirectStreamPlan.Single -> {
@@ -774,10 +819,11 @@ class DownloadWorker @AssistedInject constructor(
             if (!networkMonitor.isConnected()) {
                 return directRes
             }
-            if (err is HttpExpiredException && !isYouTube && !refreshedOnce) {
+            if (err is HttpExpiredException && !refreshedOnce) {
                 refreshedOnce = true
                 metadataInfoCache.invalidate(entity.url)
                 cachedRawJson = null
+                // Preserve .part files so the refreshed URL resumes via HTTP Range from the saved byte offset.
                 continue
             }
             // Stream may be IP-locked to the server (common on YouTube 403), HLS/DASH, or require yt-dlp.
@@ -790,9 +836,11 @@ class DownloadWorker @AssistedInject constructor(
             if (isYouTube && !youtubeDlEngine.isNonRetryableError(localErr?.message)) {
                 onProgress(
                     com.example.data.engine.DownloadProgressSnapshot(
-                        percent = 0f,
+                        percent = entity.progressPercent.coerceIn(0f, 99f),
                         etaSeconds = -1L,
                         speedText = "Alternando para download pelo servidor…",
+                        downloadedBytes = entity.downloadedBytes,
+                        totalBytes = entity.estimatedBytes,
                     ),
                 )
                 val remoteRes = runRemoteDownload(
@@ -822,9 +870,11 @@ class DownloadWorker @AssistedInject constructor(
     ): kotlin.Result<File> {
         onProgress(
             com.example.data.engine.DownloadProgressSnapshot(
-                percent = 0f,
+                percent = entity.progressPercent.coerceIn(0f, 99f),
                 etaSeconds = -1L,
                 speedText = "Alternando para motor interno…",
+                downloadedBytes = entity.downloadedBytes,
+                totalBytes = entity.estimatedBytes,
             ),
         )
         return runLocalDownload(

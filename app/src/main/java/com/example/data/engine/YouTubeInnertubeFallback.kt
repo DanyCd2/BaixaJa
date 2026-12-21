@@ -76,28 +76,56 @@ class YouTubeInnertubeFallback @Inject constructor() {
         ),
     )
 
-    suspend fun fetchMetadataAndRawJson(url: String): Result<Pair<VideoMetadata, String>> =
+    @Volatile
+    private var cachedVisitorData: Pair<Long, String>? = null
+    @Volatile
+    private var lastWinningClientName: String? = null
+
+    suspend fun fetchMetadataAndRawJson(
+        url: String,
+        fastMode: Boolean = false,
+    ): Result<Pair<VideoMetadata, String>> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val videoId = extractVideoId(url)
                     ?: error("Não foi possível identificar o ID do vídeo do YouTube.")
-                val visitorData = fetchVisitorData() ?: fetchVisitorDataFromEmbed(videoId)
-                val webViewCookie = runCatching {
-                    android.webkit.CookieManager.getInstance().getCookie("https://www.youtube.com")
-                }.getOrNull()?.takeIf { it.isNotBlank() }
+                val visitorData = getCachedVisitorData(videoId, fastMode = fastMode)
+                val webViewCookie = if (fastMode) {
+                    null
+                } else {
+                    runCatching {
+                        android.webkit.CookieManager.getInstance().getCookie("https://www.youtube.com")
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                }
                 var lastReason = ""
                 var bestDegraded: Pair<VideoMetadata, String>? = null
                 var bestDegradedMaxHeight = -1
 
+                val orderedSpecs = buildList {
+                    val base = if (fastMode) clientSpecs.take(3) else clientSpecs
+                    val winner = lastWinningClientName?.let { name -> base.firstOrNull { it.clientName == name } }
+                    if (winner != null) add(winner)
+                    base.forEach { if (it != winner) add(it) }
+                }
                 val attempts = buildList {
-                    clientSpecs.forEach { add(it to null) }
-                    if (!webViewCookie.isNullOrBlank()) {
+                    orderedSpecs.forEach { add(it to null) }
+                    if (!fastMode && !webViewCookie.isNullOrBlank()) {
                         add(clientSpecs[3] to webViewCookie)
                     }
                 }
 
+                val connectTimeoutMs = if (fastMode) FAST_CONNECT_TIMEOUT_MS else FULL_CONNECT_TIMEOUT_MS
+                val readTimeoutMs = if (fastMode) FAST_READ_TIMEOUT_MS else FULL_READ_TIMEOUT_MS
+
                 for ((spec, cookieHeader) in attempts) {
-                    val playerJson = requestPlayer(videoId, spec, visitorData, cookieHeader) ?: continue
+                    val playerJson = requestPlayer(
+                        videoId = videoId,
+                        spec = spec,
+                        visitorData = visitorData,
+                        cookieHeader = cookieHeader,
+                        connectTimeoutMs = connectTimeoutMs,
+                        readTimeoutMs = readTimeoutMs,
+                    ) ?: continue
                     val playability = playerJson.optJSONObject("playabilityStatus")
                     val status = playability?.optString("status", "").orEmpty()
                     if (status != "OK") {
@@ -131,22 +159,37 @@ class YouTubeInnertubeFallback @Inject constructor() {
 
                     val distinctHeights = videoOptions.map { it.height }.filter { it > 0 }.distinct()
                     val maxHeight = distinctHeights.maxOrNull() ?: 0
-                    if (distinctHeights.size >= 2 || maxHeight > 360) {
+                    if (isAcceptableFastResult(distinctHeights.size, maxHeight)) {
+                        lastWinningClientName = spec.clientName
                         return@runCatching metadata to rawJson
                     }
-                    if (maxHeight > bestDegradedMaxHeight) {
+                    if (!fastMode && maxHeight > bestDegradedMaxHeight) {
                         bestDegradedMaxHeight = maxHeight
                         bestDegraded = metadata to rawJson
                     }
                 }
 
-                if (bestDegraded != null) {
+                if (!fastMode && bestDegraded != null) {
                     return@runCatching bestDegraded
                 }
 
                 error(lastReason.ifBlank { "O YouTube pediu verificação anti-robô neste vídeo." })
             }
         }
+
+    private fun getCachedVisitorData(videoId: String, fastMode: Boolean): String? {
+        val now = System.currentTimeMillis()
+        cachedVisitorData?.let { (ts, data) ->
+            if (now - ts < VISITOR_CACHE_TTL_MS && data.isNotBlank()) {
+                return data
+            }
+        }
+        val fresh = fetchVisitorData() ?: if (!fastMode) fetchVisitorDataFromEmbed(videoId) else null
+        if (!fresh.isNullOrBlank()) {
+            cachedVisitorData = now to fresh
+        }
+        return fresh
+    }
 
     internal fun buildYtDlpCompatibleJson(
         requestedUrl: String,
@@ -360,6 +403,8 @@ class YouTubeInnertubeFallback @Inject constructor() {
         spec: InnertubeClientSpec,
         visitorData: String?,
         cookieHeader: String? = null,
+        connectTimeoutMs: Int = FULL_CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = FULL_READ_TIMEOUT_MS,
     ): JSONObject? {
         return runCatching {
             val clientObj = JSONObject().apply {
@@ -392,8 +437,8 @@ class YouTubeInnertubeFallback @Inject constructor() {
 
             val conn = (URL(PLAYER_ENDPOINT).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 10_000
-                readTimeout = 14_000
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
                 doOutput = true
                 useCaches = false
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -487,6 +532,16 @@ class YouTubeInnertubeFallback @Inject constructor() {
             """(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/|v/))([A-Za-z0-9_-]{11})""",
             RegexOption.IGNORE_CASE,
         )
+
+        private const val FAST_CONNECT_TIMEOUT_MS = 5_000
+        private const val FAST_READ_TIMEOUT_MS = 7_000
+        private const val FULL_CONNECT_TIMEOUT_MS = 10_000
+        private const val FULL_READ_TIMEOUT_MS = 14_000
+        private const val VISITOR_CACHE_TTL_MS = 10L * 60L * 1000L
+
+        internal fun isAcceptableFastResult(distinctHeightsCount: Int, maxHeight: Int): Boolean {
+            return distinctHeightsCount >= 2 || maxHeight > 360
+        }
 
         fun extractVideoId(url: String): String? =
             YOUTUBE_ID_REGEX.find(url.trim())?.groupValues?.getOrNull(1)

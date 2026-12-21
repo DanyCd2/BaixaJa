@@ -170,6 +170,30 @@ def _load_info_cache(url: str) -> Optional[Tuple[Path, Optional[str]]]:
     return json_path, (client_args or None)
 
 
+_YT_WINNER_TTL_SECONDS = 900.0
+_yt_winner_lock = threading.Lock()
+_last_winning_yt_client: Optional[Tuple[Optional[str], bool, float]] = None
+
+
+def _record_winning_yt_client(extractor_args: Optional[str], use_cookies: bool) -> None:
+    global _last_winning_yt_client
+    with _yt_winner_lock:
+        _last_winning_yt_client = (extractor_args, use_cookies, time.monotonic())
+
+
+def _get_winning_yt_client(has_cookies: bool) -> Optional[Tuple[Optional[str], bool]]:
+    with _yt_winner_lock:
+        entry = _last_winning_yt_client
+    if entry is None:
+        return None
+    ext_args, use_cookies, ts = entry
+    if (time.monotonic() - ts) > _YT_WINNER_TTL_SECONDS:
+        return None
+    if use_cookies and not has_cookies:
+        return None
+    return (ext_args, use_cookies)
+
+
 def _youtube_attempt_chain(
     preferred_args: Optional[str],
     has_cookies: bool,
@@ -177,6 +201,9 @@ def _youtube_attempt_chain(
     chain: List[Tuple[Optional[str], bool]] = []
     if preferred_args:
         chain.append((preferred_args, False))
+    winning = _get_winning_yt_client(has_cookies)
+    if winning is not None:
+        chain.append(winning)
     chain.append(("youtube:player_client=android_vr", False))
     if has_cookies:
         chain.append(("youtube:player_client=web_safari,mweb,web", True))
@@ -195,6 +222,117 @@ def _youtube_attempt_chain(
             seen.add(item)
             unique.append(item)
     return unique
+
+
+def _parse_extractor_args(raw: Optional[str]) -> dict:
+    if not raw or ":" not in raw:
+        return {}
+    parsed: dict = {}
+    ie_key, kv_part = raw.split(":", 1)
+    ie_key = ie_key.strip().lower()
+    if not ie_key:
+        return {}
+    ie_map = parsed.setdefault(ie_key, {})
+    for assignment in kv_part.split(";"):
+        if "=" not in assignment:
+            continue
+        key, val = assignment.split("=", 1)
+        clean_key = key.strip().lower()
+        if not clean_key:
+            continue
+        ie_map[clean_key] = [v.strip() for v in val.split(",") if v.strip()]
+    return parsed
+
+
+class _SilentYtDlpLogger:
+    def debug(self, msg: str) -> None:
+        pass
+
+    def info(self, msg: str) -> None:
+        pass
+
+    def warning(self, msg: str) -> None:
+        pass
+
+    def error(self, msg: str) -> None:
+        pass
+
+
+def _extract_info_in_memory(
+    url: str,
+    extractor_args: Optional[str],
+    cookie_path: Optional[Path],
+    is_playlist: bool,
+    timeout_s: int,
+) -> Tuple[Optional[str], str, bool]:
+    """
+    Runs yt_dlp.YoutubeDL in-memory inside a daemon thread to avoid ~1-3s Python/yt-dlp
+    subprocess startup per attempt. Returns (raw_json_or_none, error_text, fallback_to_cli).
+    """
+    try:
+        import yt_dlp  # type: ignore
+    except Exception:
+        return None, "", True
+
+    attempt_cookie: Optional[Path] = None
+    if cookie_path and cookie_path.exists():
+        try:
+            fd, tmp_name = tempfile.mkstemp(prefix="ytc_", suffix=".txt")
+            os.close(fd)
+            attempt_cookie = Path(tmp_name)
+            shutil.copyfile(cookie_path, attempt_cookie)
+        except Exception:
+            attempt_cookie = None
+
+    ydl_opts: dict = {
+        "skip_download": True,
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "logger": _SilentYtDlpLogger(),
+        "remote_components": ["ejs:github"],
+        "socket_timeout": 10,
+        "retries": 1,
+        "extractor_retries": 1,
+        "extract_flat": "in_playlist" if is_playlist else False,
+        "noplaylist": not is_playlist,
+    }
+    if extractor_args:
+        parsed_args = _parse_extractor_args(extractor_args)
+        if parsed_args:
+            ydl_opts["extractor_args"] = parsed_args
+    if attempt_cookie is not None:
+        ydl_opts["cookiefile"] = str(attempt_cookie)
+
+    result_box: dict = {"raw_json": None, "error": "", "fallback": False}
+
+    def _worker() -> None:
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                try:
+                    info = ydl.extract_info(url, download=False)
+                except Exception as exc:
+                    result_box["error"] = str(exc) or "Falha ao analisar link."
+                    return
+                if info is None:
+                    result_box["error"] = "Falha ao analisar link."
+                    return
+                sanitized = ydl.sanitize_info(info)
+                result_box["raw_json"] = json.dumps(sanitized, ensure_ascii=False, default=str)
+        except Exception as exc:
+            # Unexpected init/option incompatibility (e.g., remote_components type): fall back cleanly to CLI.
+            result_box["error"] = str(exc) or "Falha ao analisar link."
+            result_box["fallback"] = True
+        finally:
+            if attempt_cookie is not None:
+                attempt_cookie.unlink(missing_ok=True)
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    worker.start()
+    worker.join(timeout=timeout_s)
+    if worker.is_alive():
+        return None, "Tempo esgotado ao consultar o vídeo.", False
+    return result_box["raw_json"], result_box["error"], bool(result_box["fallback"])
 
 
 def _is_non_retryable(error_text: str) -> bool:
@@ -356,47 +494,64 @@ def analyze(req: AnalyzeRequest):
             if idx > 0:
                 time.sleep(0.3)
 
-            cmd = [
-                "yt-dlp",
-                "--dump-single-json",
-                "--skip-download",
-                "--no-warnings",
-                "--remote-components", "ejs:github",
-                "--socket-timeout", "10",
-                "--retries", "1",
-                "--extractor-retries", "1",
-            ]
-            if is_playlist:
-                cmd.append("--flat-playlist")
-            else:
-                cmd.append("--no-playlist")
-            if extractor_args:
-                cmd.extend(["--extractor-args", extractor_args])
-            if use_cookies and cookie_path and cookie_path.exists():
-                cmd.extend(["--cookies", str(cookie_path)])
-            cmd.append(url)
-
             per_attempt_timeout = max(5, min(16, int(deadline - time.monotonic())))
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=per_attempt_timeout,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
-                last_err = "Tempo esgotado ao consultar o vídeo."
-                continue
+            raw_out = ""
+            err_text = ""
+            used_cookie_path = cookie_path if (use_cookies and cookie_path and cookie_path.exists()) else None
+            in_mem_json, in_mem_err, fallback_to_cli = _extract_info_in_memory(
+                url=url,
+                extractor_args=extractor_args,
+                cookie_path=used_cookie_path,
+                is_playlist=is_playlist,
+                timeout_s=per_attempt_timeout,
+            )
+            if not fallback_to_cli:
+                raw_out = (in_mem_json or "").strip()
+                err_text = (in_mem_err or "").strip()
+            else:
+                cmd = [
+                    "yt-dlp",
+                    "--dump-single-json",
+                    "--skip-download",
+                    "--no-warnings",
+                    "--remote-components", "ejs:github",
+                    "--socket-timeout", "10",
+                    "--retries", "1",
+                    "--extractor-retries", "1",
+                ]
+                if is_playlist:
+                    cmd.append("--flat-playlist")
+                else:
+                    cmd.append("--no-playlist")
+                if extractor_args:
+                    cmd.extend(["--extractor-args", extractor_args])
+                if used_cookie_path is not None:
+                    cmd.extend(["--cookies", str(used_cookie_path)])
+                cmd.append(url)
+                try:
+                    proc = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=per_attempt_timeout,
+                        check=False,
+                    )
+                    if proc.returncode == 0:
+                        raw_out = (proc.stdout or "").strip()
+                    else:
+                        err_text = (proc.stderr or proc.stdout or "Falha ao analisar link.").strip()
+                except subprocess.TimeoutExpired:
+                    last_err = "Tempo esgotado ao consultar o vídeo."
+                    continue
 
-            raw_out = (proc.stdout or "").strip()
-            if proc.returncode == 0 and raw_out:
+            if raw_out:
                 if is_yt and not is_playlist:
                     heights = _distinct_video_heights(raw_out)
                     if len(heights) <= 1 and (max(heights) if heights else 0) <= 360:
                         if best_degraded is None:
                             best_degraded = (raw_out, extractor_args or "default")
                         continue
+                    _record_winning_yt_client(extractor_args, use_cookies)
                 try:
                     parsed = json.loads(raw_out)
                     is_pl_obj = parsed.get("_type") == "playlist"
@@ -406,7 +561,7 @@ def analyze(req: AnalyzeRequest):
                     pass
                 return {"ok": True, "raw_json": raw_out, "client": extractor_args or "default"}
 
-            last_err = (proc.stderr or raw_out or "Falha ao analisar link.").strip()
+            last_err = err_text or "Falha ao analisar link."
             if _is_non_retryable(last_err):
                 break
 
@@ -436,7 +591,7 @@ def _run_download_job(job_id: str, req: DownloadRequest, url: str) -> None:
 
     with download_semaphore:
         with jobs_lock:
-            if jobs.get(job_id, {}).get("cancelled"):
+            if jobs.get(job_id, {}).get("cancelled", True):
                 shutil.rmtree(job_dir, ignore_errors=True)
                 return
 
@@ -462,7 +617,7 @@ def _run_download_job(job_id: str, req: DownloadRequest, url: str) -> None:
         saw_format_missing = False
         for info_file, extractor_args, use_cookies in attempts:
             with jobs_lock:
-                if jobs.get(job_id, {}).get("cancelled"):
+                if jobs.get(job_id, {}).get("cancelled", True):
                     shutil.rmtree(job_dir, ignore_errors=True)
                     return
 
@@ -563,7 +718,7 @@ def _run_download_job(job_id: str, req: DownloadRequest, url: str) -> None:
                     processes.pop(job_id, None)
 
             with jobs_lock:
-                if jobs.get(job_id, {}).get("cancelled"):
+                if jobs.get(job_id, {}).get("cancelled", True):
                     shutil.rmtree(job_dir, ignore_errors=True)
                     return
 
@@ -580,6 +735,8 @@ def _run_download_job(job_id: str, req: DownloadRequest, url: str) -> None:
                     ext = best.suffix.lstrip(".") or ("mp3" if req.is_audio_only else "mp4")
                     base_title = sanitize_filename(req.title) if req.title.strip() else sanitize_filename(best.stem)
                     display_filename = f"{base_title}.{ext}"
+                    if is_yt and not (info_file and info_file.exists()):
+                        _record_winning_yt_client(extractor_args, use_cookies)
                     _update_job(
                         job_id,
                         status="ready",

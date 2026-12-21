@@ -48,7 +48,7 @@ class BaixaJaApplication : Application(), Configuration.Provider {
             val remoteConfigured = prefs.useRemoteServer && remoteBaseUrl != null
             if (remoteConfigured && prefs.remoteServerConnected && remoteBaseUrl != null) {
                 launch {
-                    // Lightweight wake-up ping in parallel so Render starts waking without blocking FFmpeg/yt-dlp init.
+                    // Lightweight wake-up ping in parallel so Render starts waking without blocking yt-dlp init.
                     remoteServerClient.checkHealth(remoteBaseUrl, prefs.remoteServerApiKey)
                 }
             }
