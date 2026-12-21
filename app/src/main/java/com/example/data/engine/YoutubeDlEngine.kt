@@ -138,6 +138,11 @@ class YoutubeDlEngine @Inject constructor(
             "deleted" in lower || "does not exist" in lower
     }
 
+    fun isHttp403Error(rawMessage: String?): Boolean {
+        val lower = rawMessage.orEmpty().lowercase()
+        return "403" in lower || "forbidden" in lower || "http error 403" in lower
+    }
+
     suspend fun initialize(autoUpdate: Boolean = false) {
         initMutex.withLock {
             if (_engineState.value is EngineState.Ready) return
@@ -420,6 +425,7 @@ class YoutubeDlEngine @Inject constructor(
         useCookies: Boolean = !isYouTubeUrl(url),
         forceIpv4: Boolean = false,
         mergeOutputFormat: String = "mp4",
+        disableChunkSize: Boolean = false,
         onProgress: (DownloadProgressSnapshot) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         if (_engineState.value !is EngineState.Ready) {
@@ -469,11 +475,15 @@ class YoutubeDlEngine @Inject constructor(
                     addOption("--force-ipv4")
                 }
                 addOption("--buffer-size", "16K")
-                addOption("--http-chunk-size", "10M")
+                val isYtDownload = isYouTubeUrl(url)
+                if (!disableChunkSize && !isYtDownload) {
+                    addOption("--http-chunk-size", "10M")
+                }
                 addOption("--socket-timeout", "20")
                 addOption("--retries", "3")
                 addOption("--fragment-retries", "5")
-                addOption("--concurrent-fragments", concurrentFragments.coerceIn(1, 8).toString())
+                val effectiveFragments = if (disableChunkSize) 1 else concurrentFragments.coerceIn(1, 8)
+                addOption("--concurrent-fragments", effectiveFragments.toString())
                 addOption("-o", File(outputDir, "%(title).70s [%(id)s].%(ext)s").absolutePath)
 
                 if (!useCachedInfo && extractorArgs != null) {

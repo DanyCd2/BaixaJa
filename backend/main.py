@@ -305,6 +305,7 @@ def root():
         "health": "/health",
         "yt_dlp_version": _get_yt_dlp_version(),
         "ffmpeg": _has_ffmpeg(),
+        "deno": shutil.which("deno") is not None,
     }
 
 
@@ -314,6 +315,7 @@ def health():
         "ok": True,
         "yt_dlp_version": _get_yt_dlp_version(),
         "ffmpeg": _has_ffmpeg(),
+        "deno": shutil.which("deno") is not None,
         "auth_required": bool(API_KEY),
     }
 
@@ -456,6 +458,8 @@ def _run_download_job(job_id: str, req: DownloadRequest, url: str) -> None:
         output_template = str(job_dir / "%(title).80s [%(id)s].%(ext)s")
         last_error = "Falha ao baixar no servidor."
 
+        saw_403 = False
+        saw_format_missing = False
         for info_file, extractor_args, use_cookies in attempts:
             with jobs_lock:
                 if jobs.get(job_id, {}).get("cancelled"):
@@ -472,11 +476,12 @@ def _run_download_job(job_id: str, req: DownloadRequest, url: str) -> None:
                 "--socket-timeout", "20",
                 "--retries", "3",
                 "--fragment-retries", "5",
-                "--concurrent-fragments", "6",
+                "--concurrent-fragments", "1" if saw_403 else "4",
                 "--buffer-size", "16K",
-                "--http-chunk-size", "10M",
                 "-o", output_template,
             ]
+            if not is_yt and not saw_403:
+                cmd.extend(["--http-chunk-size", "10M"])
             if info_file and info_file.exists():
                 cmd.extend(["--load-info-json", str(info_file)])
             elif extractor_args:
@@ -494,8 +499,13 @@ def _run_download_job(job_id: str, req: DownloadRequest, url: str) -> None:
                     cmd.extend(["-f", "bestaudio[ext=m4a]/bestaudio/best"])
             else:
                 if has_ffmpeg:
+                    selector = (
+                        "bestvideo+bestaudio/best"
+                        if saw_format_missing
+                        else (req.format_selector or "bestvideo+bestaudio/best")
+                    )
                     cmd.extend([
-                        "-f", req.format_selector or "bestvideo+bestaudio/best",
+                        "-f", selector,
                         "--merge-output-format", "mp4",
                     ])
                 else:
@@ -583,8 +593,22 @@ def _run_download_job(job_id: str, req: DownloadRequest, url: str) -> None:
                     )
                     return
 
+            full_err_lower = "\n".join(stderr_tail).lower()
             last_error = "\n".join(stderr_tail[-4:]).strip() or f"yt-dlp saiu com código {ret}"
-            if _is_non_retryable(last_error):
+            if (
+                "403" in full_err_lower
+                or "forbidden" in full_err_lower
+                or "requested format" in full_err_lower
+                or "format is not available" in full_err_lower
+            ):
+                saw_403 = ("403" in full_err_lower or "forbidden" in full_err_lower) or saw_403
+                saw_format_missing = (
+                    "requested format" in full_err_lower or "format is not available" in full_err_lower
+                ) or saw_format_missing
+                for stale in job_dir.iterdir():
+                    if stale.is_file() and (stale.name.endswith(".part") or stale.name.endswith(".ytdl")):
+                        stale.unlink(missing_ok=True)
+            if _is_non_retryable(full_err_lower):
                 break
 
         _update_job(job_id, status="error", error=last_error[:400], speed="")

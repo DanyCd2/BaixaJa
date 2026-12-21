@@ -93,7 +93,6 @@ class YouTubeInnertubeFallback @Inject constructor() {
                     clientSpecs.forEach { add(it to null) }
                     if (!webViewCookie.isNullOrBlank()) {
                         add(clientSpecs[3] to webViewCookie)
-                        add(clientSpecs[0] to webViewCookie)
                     }
                 }
 

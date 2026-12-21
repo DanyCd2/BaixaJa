@@ -2,6 +2,7 @@ package com.example.service
 
 import android.app.ActivityManager
 import android.content.Context
+import com.example.data.engine.FormatSizeProber
 import com.example.data.engine.MetadataInfoCache
 import com.example.data.engine.RemoteServerClient
 import com.example.data.engine.RemoteUnreachableException
@@ -91,6 +92,7 @@ class MetadataAnalysisManager @Inject constructor(
     private val youtubeDlEngine: YoutubeDlEngine,
     private val remoteServerClient: RemoteServerClient,
     private val metadataInfoCache: MetadataInfoCache,
+    private val formatSizeProber: FormatSizeProber,
     private val preferencesRepository: UserPreferencesRepository,
     private val cookieStoreHelper: CookieStoreHelper,
     private val networkMonitor: NetworkMonitor,
@@ -300,7 +302,21 @@ class MetadataAnalysisManager @Inject constructor(
                     if (isYouTube) {
                         lastYouTubeRequestMs = System.currentTimeMillis()
                     }
-                    result.fold(
+                    val finalResult: Result<VideoMetadata> = result.map { metadata ->
+                        if (!isYouTube && !metadata.isPlaylist && metadata.formatOptions.any { !it.isSpecialPreset && it.estimatedBytes <= 0L }) {
+                            val cachedJson = metadataInfoCache.getFresh(url)?.infoJsonFile?.let { f ->
+                                runCatching { f.readText(Charsets.UTF_8) }.getOrNull()
+                            }
+                            if (!cachedJson.isNullOrBlank()) {
+                                formatSizeProber.enrichMissingSizes(metadata, cachedJson)
+                            } else {
+                                metadata
+                            }
+                        } else {
+                            metadata
+                        }
+                    }
+                    finalResult.fold(
                         onSuccess = { metadata ->
                             val encoded = runCatching { json.encodeToString(metadata) }.getOrNull()
                             analyzedVideoDao.markReady(

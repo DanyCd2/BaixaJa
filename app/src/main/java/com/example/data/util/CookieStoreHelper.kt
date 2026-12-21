@@ -64,7 +64,9 @@ class CookieStoreHelper @Inject constructor(
                     val idx = pair.indexOf('=')
                     if (idx <= 0) continue
                     val name = pair.substring(0, idx).trim()
+                        .replace("\r", "").replace("\n", "").replace("\t", "")
                     val value = pair.substring(idx + 1).trim()
+                        .replace("\r", "").replace("\n", "").replace("\t", "")
                     if (name.isEmpty()) continue
                     val key = "$domain|$name"
                     val secureFlag = if (isSecure) "TRUE" else "FALSE"

@@ -331,4 +331,28 @@ class DirectStreamResolverTest {
         val realOptions = meta.formatOptions.filter { !it.isSpecialPreset }
         assertEquals(listOf("1280p", "1024p"), realOptions.map { it.resolutionLabel })
     }
+
+    @Test
+    fun `format size prober parses Content-Length and Content-Range totals and skips HLS`() {
+        assertEquals(
+            14_500_000L,
+            com.example.data.engine.FormatSizeProber.parseTotalBytes("14500000", null),
+        )
+        assertEquals(
+            22_123_456L,
+            com.example.data.engine.FormatSizeProber.parseTotalBytes("1", "bytes 0-0/22123456"),
+        )
+        assertEquals(
+            0L,
+            com.example.data.engine.FormatSizeProber.parseTotalBytes(null, "bytes 0-0/*"),
+        )
+        assertEquals(
+            true,
+            com.example.data.engine.FormatSizeProber.isProbeableHttpUrl("https://video.fbcdn.net/sd.mp4", "https"),
+        )
+        assertEquals(
+            false,
+            com.example.data.engine.FormatSizeProber.isProbeableHttpUrl("https://cdn.example.com/live.m3u8", "m3u8_native"),
+        )
+    }
 }

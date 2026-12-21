@@ -476,6 +476,7 @@ class DownloadWorker @AssistedInject constructor(
         outputDir: File,
         isYouTube: Boolean,
         concurrentFragments: Int,
+        allowLocalFallback: Boolean = true,
         onProgress: (com.example.data.engine.DownloadProgressSnapshot) -> Unit,
     ): kotlin.Result<File> {
         val cookiesText = cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
@@ -491,7 +492,7 @@ class DownloadWorker @AssistedInject constructor(
             cookiesText = cookiesText,
         )
         val jobId = startRes.getOrElse { err ->
-            if (networkMonitor.isConnected() && !isStopped && !youtubeDlEngine.isNonRetryableError(err.message)) {
+            if (allowLocalFallback && networkMonitor.isConnected() && !isStopped && !youtubeDlEngine.isNonRetryableError(err.message)) {
                 return runLocalFallback(processId, entity, outputDir, isYouTube, concurrentFragments, onProgress)
             }
             return kotlin.Result.failure(err)
@@ -528,7 +529,7 @@ class DownloadWorker @AssistedInject constructor(
                     }
                     "error" -> {
                         remoteServerClient.cancelJob(baseUrl, apiKey, jobId)
-                        if (networkMonitor.isConnected() && !isStopped && !youtubeDlEngine.isNonRetryableError(status.error)) {
+                        if (allowLocalFallback && networkMonitor.isConnected() && !isStopped && !youtubeDlEngine.isNonRetryableError(status.error)) {
                             return runLocalFallback(processId, entity, outputDir, isYouTube, concurrentFragments, onProgress)
                         }
                         return kotlin.Result.failure(
@@ -773,14 +774,41 @@ class DownloadWorker @AssistedInject constructor(
             if (!networkMonitor.isConnected()) {
                 return directRes
             }
-            if (err is HttpExpiredException && !refreshedOnce) {
+            if (err is HttpExpiredException && !isYouTube && !refreshedOnce) {
                 refreshedOnce = true
                 metadataInfoCache.invalidate(entity.url)
                 cachedRawJson = null
                 continue
             }
-            // Stream may be IP-locked to the server, HLS/DASH, or require yt-dlp — fall back cleanly.
-            return runLocalFallback(processId, entity, outputDir, isYouTube, concurrentFragments, onProgress)
+            // Stream may be IP-locked to the server (common on YouTube 403), HLS/DASH, or require yt-dlp.
+            clearDirectTempFiles(outputDir, entity.id)
+            val localRes = runLocalFallback(processId, entity, outputDir, isYouTube, concurrentFragments, onProgress)
+            if (localRes.isSuccess || isStopped || !networkMonitor.isConnected()) {
+                return localRes
+            }
+            val localErr = localRes.exceptionOrNull()
+            if (isYouTube && !youtubeDlEngine.isNonRetryableError(localErr?.message)) {
+                onProgress(
+                    com.example.data.engine.DownloadProgressSnapshot(
+                        percent = 0f,
+                        etaSeconds = -1L,
+                        speedText = "Alternando para download pelo servidor…",
+                    ),
+                )
+                val remoteRes = runRemoteDownload(
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    processId = processId,
+                    entity = entity,
+                    outputDir = outputDir,
+                    isYouTube = true,
+                    concurrentFragments = concurrentFragments,
+                    allowLocalFallback = false,
+                    onProgress = onProgress,
+                )
+                return if (remoteRes.isSuccess) remoteRes else localRes
+            }
+            return localRes
         }
     }
 
@@ -891,17 +919,34 @@ class DownloadWorker @AssistedInject constructor(
                     if (usedCache) {
                         metadataInfoCache.invalidate(entity.url)
                     }
+                    var saw403 = youtubeDlEngine.isHttp403Error(errMsg)
+                    var sawFormatMissing = "requested format" in errMsg || "format is not available" in errMsg
+                    if (saw403 || sawFormatMissing) {
+                        clearPartialFiles(outputDir)
+                    }
+                    val heightMatch = Regex("""(\d{3,4})p""").find(entity.formatLabel)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    val adaptiveSelector = when {
+                        entity.isAudioOnly -> "bestaudio/best"
+                        heightMatch != null && heightMatch in 144..4320 ->
+                            "bestvideo[height<=$heightMatch]+bestaudio/best[height<=$heightMatch]/best"
+                        else -> "bestvideo+bestaudio/best"
+                    }
                     val chain = youtubeDlEngine.buildYouTubeAttemptChain(
                         preferredExtractorArgs = cachedInfo?.extractorArgs,
                     )
                     var lastAttemptResult: kotlin.Result<File> = initialAttempt
                     for (spec in chain) {
                         if (isStopped) break
+                        val selectorToUse = if (sawFormatMissing && !entity.isAudioOnly) {
+                            adaptiveSelector
+                        } else {
+                            entity.formatSelector
+                        }
                         val attemptRes = youtubeDlEngine.downloadMedia(
                             processId = processId,
                             url = entity.url,
                             outputDir = outputDir,
-                            formatSelector = entity.formatSelector,
+                            formatSelector = selectorToUse,
                             isAudioOnly = entity.isAudioOnly,
                             concurrentFragments = concurrentFragments,
                             allowFfmpegPostProcess = null,
@@ -909,11 +954,57 @@ class DownloadWorker @AssistedInject constructor(
                             infoJsonFile = null,
                             useCookies = spec.useCookies,
                             forceIpv4 = spec.forceIpv4,
+                            disableChunkSize = saw403,
                             onProgress = onProgress,
                         )
                         lastAttemptResult = attemptRes
                         if (attemptRes.isSuccess) break
-                        if (youtubeDlEngine.isNonRetryableError(attemptRes.exceptionOrNull()?.message)) break
+                        val nextErr = attemptRes.exceptionOrNull()?.message.orEmpty()
+                        val nextLower = nextErr.lowercase()
+                        if (youtubeDlEngine.isHttp403Error(nextErr)) {
+                            saw403 = true
+                            clearPartialFiles(outputDir)
+                        }
+                        if ("requested format" in nextLower || "format is not available" in nextLower) {
+                            sawFormatMissing = true
+                            clearPartialFiles(outputDir)
+                        }
+                        if (youtubeDlEngine.isNonRetryableError(nextErr)) break
+                    }
+                    // Final retry with resolution-matched selector + chunk-free single connection when 403/format mismatch persisted on explicit format_id.
+                    if (lastAttemptResult.isFailure && !isStopped && !entity.isAudioOnly &&
+                        entity.formatSelector != adaptiveSelector &&
+                        (saw403 || sawFormatMissing)
+                    ) {
+                        val fallbackClients = buildList {
+                            add("youtube:player_client=android_vr" to false)
+                            add("youtube:player_client=ios" to false)
+                            if (youtubeDlEngine.hasSavedCookies()) {
+                                add("youtube:player_client=web_safari,mweb,web" to true)
+                            }
+                        }
+                        for ((fbArgs, fbCookies) in fallbackClients) {
+                            if (isStopped) break
+                            clearPartialFiles(outputDir)
+                            val adaptiveRetry = youtubeDlEngine.downloadMedia(
+                                processId = processId,
+                                url = entity.url,
+                                outputDir = outputDir,
+                                formatSelector = adaptiveSelector,
+                                isAudioOnly = false,
+                                concurrentFragments = 1,
+                                allowFfmpegPostProcess = null,
+                                extractorArgs = fbArgs,
+                                infoJsonFile = null,
+                                useCookies = fbCookies,
+                                forceIpv4 = false,
+                                disableChunkSize = true,
+                                onProgress = onProgress,
+                            )
+                            lastAttemptResult = adaptiveRetry
+                            if (adaptiveRetry.isSuccess) break
+                            if (youtubeDlEngine.isNonRetryableError(adaptiveRetry.exceptionOrNull()?.message)) break
+                        }
                     }
                     lastAttemptResult
                 }
@@ -938,6 +1029,23 @@ class DownloadWorker @AssistedInject constructor(
             }
         }
         return initialAttempt
+    }
+
+    private fun clearPartialFiles(outputDir: File) {
+        outputDir.listFiles()?.forEach { file ->
+            if (file.isFile && (file.name.endsWith(".part") || file.name.endsWith(".ytdl"))) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    private fun clearDirectTempFiles(outputDir: File, downloadId: Long) {
+        val prefix = "direct_${downloadId}"
+        outputDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.startsWith(prefix)) {
+                runCatching { file.delete() }
+            }
+        }
     }
 
     companion object {
