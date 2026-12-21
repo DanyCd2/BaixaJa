@@ -63,7 +63,10 @@ object MetadataParser {
             item.optCleanString("_drm").isNotBlank() ||
             item.optCleanString("drm_protected").equals("true", ignoreCase = true)
 
-        val formatsArray = item.optJSONArray("formats") ?: JSONArray()
+        var formatsArray = item.optJSONArray("formats") ?: JSONArray()
+        if (formatsArray.length() == 0 && item.optCleanString("url").startsWith("http")) {
+            formatsArray = JSONArray().put(item)
+        }
         val formatOptions = buildRealFormatOptions(formatsArray, duration)
 
         return VideoMetadata(
@@ -159,6 +162,8 @@ object MetadataParser {
         val id: String,
         val ext: String,
         val height: Int,
+        val sortHeight: Int,
+        val customLabel: String?,
         val fps: Int,
         val vcodec: String,
         val acodec: String,
@@ -167,8 +172,10 @@ object MetadataParser {
         val abrKbps: Double,
         val durationSeconds: Long,
     ) {
-        val hasVideo: Boolean get() = vcodec != "none" && vcodec.isNotBlank() && height > 0
-        val hasAudio: Boolean get() = acodec != "none" && acodec.isNotBlank()
+        val hasVideo: Boolean
+            get() = vcodec != "none" && vcodec.isNotBlank() && (height > 0 || customLabel != null)
+        val hasAudio: Boolean
+            get() = acodec != "none" && acodec.isNotBlank()
         val resolvedBytes: Pair<Long, Boolean>
             get() = if (exactBytes > 0L) {
                 exactBytes to false
@@ -192,11 +199,63 @@ object MetadataParser {
             val f = formatsArray.optJSONObject(i) ?: continue
             val formatId = f.optCleanString("format_id").takeIf { it.isNotBlank() } ?: continue
             val ext = f.optCleanString("ext", "mp4").lowercase()
-            if (ext == "mhtml" || ext == "jpg" || ext == "png" || ext == "webp") continue
+            if (ext in NON_MEDIA_EXTS) continue
 
-            val vcodec = f.optCleanString("vcodec", "none")
-            val acodec = f.optCleanString("acodec", "none")
-            val height = if (f.isNull("height")) 0 else f.optInt("height", 0)
+            val formatNote = f.optCleanString("format_note")
+            if (formatNote.contains("storyboard", ignoreCase = true)) continue
+
+            val rawVcodec = f.optCleanString("vcodec")
+            val rawAcodec = f.optCleanString("acodec")
+            val explicitNoVideo = rawVcodec.equals("none", ignoreCase = true)
+            val explicitNoAudio = rawAcodec.equals("none", ignoreCase = true)
+
+            val directHeight = if (f.isNull("height")) 0 else f.optInt("height", 0)
+            val directWidth = if (f.isNull("width")) 0 else f.optInt("width", 0)
+            val resolutionStr = f.optCleanString("resolution")
+            val formatDesc = f.optCleanString("format")
+
+            val inferredHeight = if (directHeight > 0) {
+                directHeight
+            } else {
+                inferHeightFromText(resolutionStr, formatNote, formatId, formatDesc)
+            }
+            val namedBadge = if (inferredHeight == 0) {
+                inferNamedQualityBadge(formatId, formatNote, formatDesc)
+            } else {
+                null
+            }
+
+            val isAudioContainer = ext in AUDIO_ONLY_CONTAINERS
+            val isVideoContainer = ext in VIDEO_CONTAINERS
+            val looksLikeVideo = !isAudioContainer && !explicitNoVideo && (
+                inferredHeight > 0 ||
+                    namedBadge != null ||
+                    directWidth > 0 ||
+                    (rawVcodec.isNotBlank() && !rawVcodec.equals("unknown", ignoreCase = true)) ||
+                    (isVideoContainer && (rawVcodec.isBlank() || rawVcodec.equals("unknown", ignoreCase = true)))
+                )
+
+            val vcodec = if (looksLikeVideo) rawVcodec.ifBlank { "unknown" } else "none"
+            val acodec = when {
+                explicitNoAudio -> "none"
+                rawAcodec.isNotBlank() -> rawAcodec
+                isAudioContainer || explicitNoVideo || isVideoContainer -> "unknown"
+                else -> "none"
+            }
+
+            val sortHeight = when {
+                inferredHeight > 0 -> inferredHeight
+                namedBadge == "HD" -> 720
+                namedBadge == "SD" -> 360
+                else -> 0
+            }
+            val customLabel = when {
+                inferredHeight > 0 -> null
+                namedBadge != null -> namedBadge
+                looksLikeVideo -> formatNote.ifBlank { formatId.uppercase() }
+                else -> null
+            }
+
             val fps = f.optSafeDouble("fps").roundToLong().toInt()
             val fileSize = if (f.isNull("filesize")) 0L else f.optLong("filesize", 0L)
             val fileSizeApprox = if (f.isNull("filesize_approx")) 0L else f.optLong("filesize_approx", 0L)
@@ -207,7 +266,9 @@ object MetadataParser {
                 RawFmt(
                     id = formatId,
                     ext = ext,
-                    height = height,
+                    height = if (inferredHeight > 0) inferredHeight else sortHeight,
+                    sortHeight = sortHeight,
+                    customLabel = customLabel,
                     fps = fps,
                     vcodec = vcodec,
                     acodec = acodec,
@@ -228,7 +289,11 @@ object MetadataParser {
         for (stream in videoStreams) {
             val normExt = if (stream.ext == "webm") "webm" else "mp4"
             val highFps = if (stream.fps > 30) stream.fps else 0
-            val key = "${stream.height}_${highFps}_$normExt"
+            val key = when {
+                stream.customLabel == null && stream.height > 0 -> "${stream.height}_${highFps}_$normExt"
+                stream.customLabel != null -> "named_${stream.customLabel.lowercase()}_$normExt"
+                else -> "id_${stream.id}_$normExt"
+            }
             val existing = bestPerKey[key]
             val streamScore = (if (stream.hasAudio) 1_000_000.0 else 0.0) +
                 (if (stream.exactBytes > 0L) 10_000.0 else 0.0) +
@@ -245,7 +310,8 @@ object MetadataParser {
 
         val options = bestPerKey.values
             .sortedWith(
-                compareByDescending<RawFmt> { it.height }
+                compareByDescending<RawFmt> { it.sortHeight }
+                    .thenByDescending { it.hasAudio }
                     .thenByDescending { it.fps }
                     .thenBy { it.ext != "mp4" },
             )
@@ -264,13 +330,18 @@ object MetadataParser {
                     "${v.id}/best"
                 }
                 val resLabel = buildString {
-                    append("${v.height}p")
+                    if (v.customLabel != null) {
+                        append(v.customLabel)
+                    } else {
+                        append("${v.height}p")
+                    }
                     if (v.fps > 30) append(" ${v.fps}fps")
                 }
                 val tag = when {
-                    v.height <= 480 -> ConsumptionTag.DATA_SAVER
-                    v.height <= 720 -> ConsumptionTag.BALANCED
-                    else -> ConsumptionTag.HIGH_QUALITY
+                    v.sortHeight in 1..480 -> ConsumptionTag.DATA_SAVER
+                    v.sortHeight in 481..720 -> ConsumptionTag.BALANCED
+                    v.sortHeight > 720 -> ConsumptionTag.HIGH_QUALITY
+                    else -> ConsumptionTag.BALANCED
                 }
                 val note = if (needsAudioMerge) "Vídeo + áudio (FFmpeg)" else "Stream direto"
                 VideoFormatOption(
@@ -402,5 +473,37 @@ object MetadataParser {
             else ->
                 "Erro ao analisar: ${cleanedRaw.lines().firstOrNull().orEmpty().take(180)}"
         }
+    }
+
+    private val NON_MEDIA_EXTS = setOf("mhtml", "jpg", "jpeg", "png", "webp", "vtt", "srt", "ass", "ttml")
+    private val VIDEO_CONTAINERS = setOf("mp4", "webm", "mov", "mkv", "m4v", "flv", "3gp", "ts")
+    private val AUDIO_ONLY_CONTAINERS = setOf("m4a", "mp3", "opus", "ogg", "oga", "aac", "wav", "flac", "weba")
+    private val RES_WXH_REGEX = Regex("""\b(\d{2,4})\s*[xX×]\s*(\d{2,4})\b""")
+    private val RES_HEIGHT_P_REGEX = Regex("""(?:^|[^0-9])(\d{3,4})[pP](?:[^a-zA-Z0-9]|$)""")
+    private val WORD_HD_REGEX = Regex("""(?:^|[^a-zA-Z0-9])hd(?:[^a-zA-Z0-9]|$)""", RegexOption.IGNORE_CASE)
+    private val WORD_SD_REGEX = Regex("""(?:^|[^a-zA-Z0-9])sd(?:[^a-zA-Z0-9]|$)""", RegexOption.IGNORE_CASE)
+
+    private fun inferHeightFromText(vararg sources: String): Int {
+        for (src in sources) {
+            if (src.isBlank()) continue
+            RES_WXH_REGEX.find(src)?.let { match ->
+                val h = match.groupValues[2].toIntOrNull() ?: 0
+                if (h in 120..4320) return h
+            }
+            RES_HEIGHT_P_REGEX.find(src)?.let { match ->
+                val h = match.groupValues[1].toIntOrNull() ?: 0
+                if (h in 120..4320) return h
+            }
+        }
+        return 0
+    }
+
+    private fun inferNamedQualityBadge(vararg sources: String): String? {
+        for (src in sources) {
+            if (src.isBlank()) continue
+            if (WORD_HD_REGEX.containsMatchIn(src)) return "HD"
+            if (WORD_SD_REGEX.containsMatchIn(src)) return "SD"
+        }
+        return null
     }
 }

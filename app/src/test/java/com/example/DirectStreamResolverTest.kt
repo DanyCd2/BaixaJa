@@ -239,4 +239,96 @@ class DirectStreamResolverTest {
         assertTrue(heights.containsAll(listOf(360, 720, 1080)))
         assertTrue(formats.any { it.optString("format_id") == "140" && it.optString("vcodec") == "none" })
     }
+
+    @Test
+    fun `facebook metadata preserves sd hd and dash qualities when vcodec and height are null`() {
+        val fbJson = """
+            {
+              "title": "Facebook Clip",
+              "extractor_key": "Facebook",
+              "duration": 117,
+              "formats": [
+                {
+                  "format_id": "sd",
+                  "url": "https://video.fbcdn.net/sd.mp4",
+                  "ext": "mp4",
+                  "protocol": "https",
+                  "vcodec": null,
+                  "acodec": null,
+                  "height": null,
+                  "format_note": "SD"
+                },
+                {
+                  "format_id": "hd",
+                  "url": "https://video.fbcdn.net/hd.mp4",
+                  "ext": "mp4",
+                  "protocol": "https",
+                  "vcodec": null,
+                  "acodec": null,
+                  "height": null,
+                  "format_note": "HD"
+                },
+                {
+                  "format_id": "dash_v720",
+                  "url": "https://video.fbcdn.net/dash720.mp4",
+                  "ext": "mp4",
+                  "vcodec": "avc1.4d401f",
+                  "acodec": "none",
+                  "height": 720,
+                  "tbr": 1500
+                },
+                {
+                  "format_id": "dash_a",
+                  "url": "https://video.fbcdn.net/dash_a.m4a",
+                  "ext": "m4a",
+                  "vcodec": "none",
+                  "acodec": "mp4a.40.2",
+                  "abr": 128
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val meta = com.example.domain.util.MetadataParser.parseJson("https://www.facebook.com/watch/?v=123", fbJson)
+        val realOptions = meta.formatOptions.filter { !it.isSpecialPreset }
+        val labels = realOptions.map { it.resolutionLabel }
+        assertEquals(3, realOptions.size)
+        assertTrue(labels.containsAll(listOf("HD", "720p", "SD")))
+        assertEquals("hd/best", realOptions.first { it.id == "hd" }.formatSelector)
+        assertEquals("sd/best", realOptions.first { it.id == "sd" }.formatSelector)
+        assertEquals("dash_v720+bestaudio/best", realOptions.first { it.id == "dash_v720" }.formatSelector)
+
+        val hdPlan = DirectStreamResolver.resolve(fbJson, "hd/best", isAudioOnly = false)
+        assertTrue(hdPlan is DirectStreamPlan.Single)
+        assertEquals("https://video.fbcdn.net/hd.mp4", (hdPlan as DirectStreamPlan.Single).target.url)
+    }
+
+    @Test
+    fun `instagram and tiktok metadata infer height from resolution when height and vcodec are missing`() {
+        val socialJson = """
+            {
+              "title": "Reel",
+              "extractor_key": "Instagram",
+              "duration": 30,
+              "formats": [
+                {
+                  "format_id": "mp4_576",
+                  "url": "https://cdn.insta.example/576.mp4",
+                  "ext": "mp4",
+                  "resolution": "576x1024"
+                },
+                {
+                  "format_id": "mp4_720",
+                  "url": "https://cdn.insta.example/720.mp4",
+                  "ext": "mp4",
+                  "resolution": "720x1280"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val meta = com.example.domain.util.MetadataParser.parseJson("https://www.instagram.com/reel/abc/", socialJson)
+        val realOptions = meta.formatOptions.filter { !it.isSpecialPreset }
+        assertEquals(listOf("1280p", "1024p"), realOptions.map { it.resolutionLabel })
+    }
 }

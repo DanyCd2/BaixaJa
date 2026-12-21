@@ -54,6 +54,8 @@ object DirectStreamResolver {
     )
     private val UNSUPPORTED_EXTENSIONS = listOf(".m3u8", ".mpd", ".f4m", ".ism")
     private val NON_MEDIA_EXTS = setOf("mhtml", "jpg", "jpeg", "png", "webp", "vtt", "srt", "ass", "ttml")
+    private val VIDEO_CONTAINERS = setOf("mp4", "webm", "mov", "mkv", "m4v", "flv", "3gp", "ts")
+    private val AUDIO_CONTAINERS = setOf("m4a", "mp3", "opus", "ogg", "oga", "aac", "wav", "flac", "weba")
 
     fun resolve(
         rawJson: String,
@@ -72,11 +74,13 @@ object DirectStreamResolver {
         for (i in 0 until formatsArray.length()) {
             val obj = formatsArray.optJSONObject(i) ?: continue
             val fmtExt = obj.optString("ext", "").trim().lowercase()
-            val fmtVcodec = obj.optString("vcodec", "none").trim()
+            val rawFmtVcodec = optCleanCodec(obj, "vcodec")
             val fmtH = if (obj.isNull("height")) 0 else obj.optInt("height", 0)
+            val isVideoCodecOrContainer = !rawFmtVcodec.equals("none", ignoreCase = true) &&
+                (rawFmtVcodec.isNotBlank() || fmtExt in VIDEO_CONTAINERS)
             val isMediaVideo = fmtH > 0 &&
                 fmtExt !in NON_MEDIA_EXTS &&
-                !fmtVcodec.equals("none", ignoreCase = true) &&
+                isVideoCodecOrContainer &&
                 !obj.optBoolean("has_drm", false)
             if (isMediaVideo && fmtH > maxAnyVideoHeight) {
                 maxAnyVideoHeight = fmtH
@@ -203,8 +207,21 @@ object DirectStreamResolver {
         val drm = obj.optString("drm_note", "")
         if (obj.optBoolean("has_drm", false) || drm.isNotBlank()) return null
 
-        val vcodec = obj.optString("vcodec", "none").trim().ifBlank { "none" }
-        val acodec = obj.optString("acodec", "none").trim().ifBlank { "none" }
+        val rawVcodec = optCleanCodec(obj, "vcodec")
+        val rawAcodec = optCleanCodec(obj, "acodec")
+        val isVideoExt = ext in VIDEO_CONTAINERS
+        val vcodec = when {
+            rawVcodec.equals("none", ignoreCase = true) -> "none"
+            rawVcodec.isNotBlank() -> rawVcodec
+            isVideoExt -> "unknown"
+            else -> "none"
+        }
+        val acodec = when {
+            rawAcodec.equals("none", ignoreCase = true) -> "none"
+            rawAcodec.isNotBlank() -> rawAcodec
+            isVideoExt || ext in AUDIO_CONTAINERS -> "unknown"
+            else -> "none"
+        }
         val height = if (obj.isNull("height")) 0 else obj.optInt("height", 0)
         val filesize = if (obj.isNull("filesize")) 0L else obj.optLong("filesize", 0L)
         val approx = if (obj.isNull("filesize_approx")) 0L else obj.optLong("filesize_approx", 0L)
@@ -320,6 +337,12 @@ object DirectStreamResolver {
         if (obj.isNull(key)) return 0.0
         val v = obj.optDouble(key, 0.0)
         return if (v.isNaN() || v.isInfinite()) 0.0 else v
+    }
+
+    private fun optCleanCodec(obj: JSONObject, key: String): String {
+        if (!obj.has(key) || obj.isNull(key)) return ""
+        val value = obj.optString(key, "").trim()
+        return if (value.isEmpty() || value.equals("null", ignoreCase = true)) "" else value
     }
 }
 
