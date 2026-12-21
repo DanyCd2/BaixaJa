@@ -136,7 +136,16 @@ class MetadataAnalysisManager @Inject constructor(
             it.url == cleanUrl && (it.isActive || it.status is AnalysisStatus.Ready)
         }
         if (existingSameUrl != null) {
-            if (forceReload && !existingSameUrl.isActive) {
+            val cachedMeta = (existingSameUrl.status as? AnalysisStatus.Ready)?.metadata
+            val maxCachedHeight = cachedMeta?.formatOptions
+                ?.filter { !it.isSpecialPreset && !it.isAudioOnly }
+                ?.maxOfOrNull { it.height }
+                ?: 0
+            val isStaleLowResYouTube = cachedMeta != null &&
+                youtubeDlEngine.isYouTubeUrl(cleanUrl) &&
+                !cachedMeta.isPlaylist &&
+                maxCachedHeight <= 360
+            if ((forceReload || isStaleLowResYouTube) && !existingSameUrl.isActive) {
                 retryAnalysis(existingSameUrl.id)
             }
             return existingSameUrl.id
