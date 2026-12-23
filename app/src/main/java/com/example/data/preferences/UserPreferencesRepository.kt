@@ -190,4 +190,28 @@ class UserPreferencesRepository @Inject constructor(
             it[Keys.REMOTE_SERVER_INFO] = ""
         }
     }
+
+    suspend fun restorePreferences(prefs: UserPreferences) {
+        dataStore.edit {
+            it[Keys.THEME_MODE] = prefs.themeMode.name
+            it[Keys.WIFI_ONLY] = prefs.wifiOnly
+            it[Keys.REMEMBER_QUALITY] = prefs.rememberQualityChoice
+            it[Keys.DEFAULT_QUALITY_MODE] = prefs.defaultQualityMode.name
+            it[Keys.LAST_QUALITY_HEIGHT] = prefs.lastSelectedQualityHeight.coerceAtLeast(0)
+            it[Keys.LAST_AUDIO_ONLY] = prefs.lastSelectedAudioOnly
+            it[Keys.MAX_CONCURRENT_DOWNLOADS] = prefs.maxConcurrentDownloads.coerceIn(1, 4)
+            it[Keys.CONCURRENT_FRAGMENTS] = prefs.concurrentFragments.coerceIn(1, 8)
+            it[Keys.LAST_CLIPBOARD_DISMISSED] = prefs.lastClipboardDismissedUrl
+            it[Keys.WHATSAPP_TREE_URI] = prefs.whatsAppStatusTreeUri
+            it[Keys.DOWNLOAD_DEST_MODE] = prefs.downloadDestinationMode.name
+            it[Keys.CUSTOM_DOWNLOAD_TREE_URI] = prefs.customDownloadTreeUri
+            it[Keys.CUSTOM_DOWNLOAD_FOLDER_LABEL] = prefs.customDownloadFolderLabel
+            it[Keys.USE_REMOTE_SERVER] = prefs.useRemoteServer
+            it[Keys.REMOTE_SERVER_URL] = prefs.remoteServerUrl.trim()
+            it[Keys.REMOTE_SERVER_API_KEY] = prefs.remoteServerApiKey.trim()
+            it[Keys.REMOTE_SERVER_MODE] = prefs.remoteServerMode.name
+            it[Keys.REMOTE_SERVER_CONNECTED] = prefs.remoteServerConnected
+            it[Keys.REMOTE_SERVER_INFO] = prefs.remoteServerInfo.trim()
+        }
+    }
 }

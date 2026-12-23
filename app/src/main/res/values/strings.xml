@@ -238,4 +238,16 @@
     <string name="settings_battery_unrestricted">Ativo • Sem restrições de bateria</string>
     <string name="settings_battery_restricted">O sistema pode encerrar ao sair do app — toque para colocar “Sem restrições”</string>
     <string name="metadata_refresh_qualities">Reanalisar qualidades</string>
+
+    <!-- Backup & Restore -->
+    <string name="backup_section_title">Backup e restauração</string>
+    <string name="backup_section_desc">Salve e recupere suas preferências, servidor Render, cookies, links salvos, histórico e consumo em um arquivo local.</string>
+    <string name="backup_cookies_count">%1$d cookies salvos no app</string>
+    <string name="backup_export_btn">Exportar</string>
+    <string name="backup_import_btn">Importar</string>
+    <string name="backup_export_dialog_title">Exportar backup local</string>
+    <string name="backup_export_include_secrets">Incluir cookies e API Key</string>
+    <string name="backup_export_warning">Este arquivo contém seus logins e chaves privadas. Guarde apenas no seu celular ou nuvem privada — nunca publique no GitHub.</string>
+    <string name="backup_export_confirm">Escolher onde salvar</string>
+    <string name="backup_working">Processando backup…</string>
 </resources>

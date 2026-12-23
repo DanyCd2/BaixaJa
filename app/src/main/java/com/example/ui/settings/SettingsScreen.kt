@@ -23,13 +23,19 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.PermMedia
 import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
@@ -37,6 +43,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +71,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import com.example.data.backup.BackupManager
 import com.example.data.util.SafFolderHelper
 import com.example.domain.model.DownloadDestinationMode
 import com.example.domain.model.RemoteServerMode
@@ -89,6 +97,8 @@ fun SettingsScreen(
     onSetRemoteServerMode: (RemoteServerMode) -> Unit = {},
     onSaveAndTestRemoteServer: (String, String) -> Unit = { _, _ -> },
     onDisconnectRemoteServer: () -> Unit = {},
+    onExportBackup: (Uri, Boolean) -> Unit = { _, _ -> },
+    onImportBackup: (Uri) -> Unit = {},
     onUpdateEngineClicked: () -> Unit,
     onRefreshStorage: () -> Unit,
     onMessageShown: () -> Unit,
@@ -96,12 +106,31 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var includeSecretsInExport by remember { mutableStateOf(true) }
+
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { uri: Uri? ->
         if (uri != null) {
             val label = SafFolderHelper.persistAndLabelFolder(context, uri)
             onSetCustomFolder(uri.toString(), label)
+        }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onExportBackup(uri, includeSecretsInExport)
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onImportBackup(uri)
         }
     }
 
@@ -661,6 +690,96 @@ fun SettingsScreen(
                 }
             }
 
+            item(key = "backup_restore_section") {
+                SettingsSectionCard(title = stringResource(R.string.backup_section_title)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.SaveAlt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.backup_section_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.backup_cookies_count,
+                                    feedback.storedCookiesCount,
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = { showExportDialog = true },
+                            enabled = !feedback.isProcessingBackup,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("backup_export_button"),
+                        ) {
+                            if (feedback.isProcessingBackup) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.UploadFile,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text(
+                                    text = stringResource(R.string.backup_export_btn),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                importBackupLauncher.launch(
+                                    arrayOf("application/json", "text/plain", "*/*"),
+                                )
+                            },
+                            enabled = !feedback.isProcessingBackup,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("backup_import_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text(
+                                text = stringResource(R.string.backup_import_btn),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
                 SettingsSectionCard(title = stringResource(R.string.settings_engine_section)) {
                     val statusText = when (engineState) {
@@ -711,6 +830,68 @@ fun SettingsScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 12.dp, start = 16.dp, end = 16.dp),
+        )
+    }
+
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text(text = stringResource(R.string.backup_export_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { includeSecretsInExport = !includeSecretsInExport },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = includeSecretsInExport,
+                            onCheckedChange = { includeSecretsInExport = it },
+                            modifier = Modifier.testTag("backup_include_secrets_checkbox"),
+                        )
+                        Text(
+                            text = stringResource(R.string.backup_export_include_secrets),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    if (includeSecretsInExport) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.backup_export_warning),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showExportDialog = false
+                        exportBackupLauncher.launch(BackupManager.defaultBackupFileName())
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("backup_export_confirm_button"),
+                ) {
+                    Text(text = stringResource(R.string.backup_export_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showExportDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(text = stringResource(R.string.btn_cancel))
+                }
+            },
         )
     }
 }

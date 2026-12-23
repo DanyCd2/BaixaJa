@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      allow_ephemeral_key:
+        description: 'Permitir chave temporaria (somente se ainda nao cadastrou DEBUG_KEYSTORE_BASE64)'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -24,6 +30,49 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Restore & verify signing keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          ALLOW_EPHEMERAL_KEY: ${{ github.event.inputs.allow_ephemeral_key }}
+        run: |
+          set +x
+          set -euo pipefail
+
+          print_cert() {
+            local ks="$1"
+            local label="$2"
+            local sha256
+            sha256="$(keytool -list -v -keystore "$ks" -storepass android -alias androiddebugkey \
+              | awk -F'SHA256: ' '/SHA256:/ {print $2; exit}')"
+            echo "Keystore source: $label"
+            echo "Public SHA-256 fingerprint: ${sha256:-unknown}"
+            {
+              echo "### Assinatura do APK"
+              echo "- Origem da chave: \`$label\`"
+              echo "- SHA-256 público: \`${sha256:-unknown}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          if [ -n "${DEBUG_KEYSTORE_BASE64}" ]; then
+            printf '%s' "${DEBUG_KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 --decode > debug.keystore
+            if [ ! -s debug.keystore ]; then
+              echo "::error::Secret DEBUG_KEYSTORE_BASE64 decodificou vazio."
+              exit 1
+            fi
+            keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null
+            print_cert "GitHub Secret (DEBUG_KEYSTORE_BASE64)"
+          elif [ -s debug.keystore.base64 ]; then
+            tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
+            keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null
+            echo "::warning::Arquivo debug.keystore.base64 detectado no repositorio. Em repositorio publico, prefira move-lo para Settings -> Secrets -> DEBUG_KEYSTORE_BASE64 e remove-lo do Git."
+            print_cert "Arquivo debug.keystore.base64"
+          elif [ "${ALLOW_EPHEMERAL_KEY}" = "true" ]; then
+            echo "::warning::DEBUG_KEYSTORE_BASE64 nao configurado. Esta build usara uma chave aleatoria temporaria e NAO podera atualizar por cima de instalacoes anteriores."
+          else
+            echo "::error::Secret DEBUG_KEYSTORE_BASE64 nao encontrado. Em repositorio publico, adicione o conteudo de debug.keystore.base64 em Settings -> Secrets and variables -> Actions -> New repository secret com o nome DEBUG_KEYSTORE_BASE64 (para nunca mais perder atualizacoes por conflito de assinatura)."
+            exit 1
+          fi
+
       - name: Accept Android SDK licenses and ensure platform 37
         run: |
           if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
@@ -39,9 +88,31 @@ jobs:
       - name: Build Debug APK (arm64-v8a)
         run: ./gradlew :app:assembleDebug -PtargetAbis=arm64-v8a --stacktrace
 
+      - name: Verify APK signature & version
+        run: |
+          set -euo pipefail
+          APK_PATH="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
+          BUILD_TOOLS_DIR="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            CERT_INFO="$("$BUILD_TOOLS_DIR/apksigner" verify --print-certs "$APK_PATH")"
+            echo "$CERT_INFO"
+            APK_SHA="$(echo "$CERT_INFO" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/ {print $2; exit}')"
+            echo "APK SHA-256: $APK_SHA"
+            echo "- APK SHA-256: \`$APK_SHA\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/aapt2" ]; then
+            BADGING="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | head -n 1)"
+            echo "$BADGING"
+            echo "- Pacote/Versao: \`$BADGING\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: baixaja-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f debug.keystore

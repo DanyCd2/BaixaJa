@@ -101,6 +101,9 @@ interface SavedLinkDao {
     @Query("SELECT COUNT(*) FROM saved_links")
     suspend fun getCountNow(): Int
 
+    @Query("SELECT * FROM saved_links ORDER BY createdAt ASC")
+    suspend fun getAllNow(): List<SavedLinkEntity>
+
     @Query("SELECT * FROM saved_links WHERE url = :url LIMIT 1")
     suspend fun findByUrl(url: String): SavedLinkEntity?
 
@@ -139,6 +142,9 @@ interface DataUsageDao {
 
     @Query("SELECT bytesDownloaded FROM data_usage WHERE dateKey = :dateKey LIMIT 1")
     suspend fun getBytesForDay(dateKey: String): Long?
+
+    @Query("SELECT * FROM data_usage ORDER BY dateKey DESC")
+    suspend fun getAllNow(): List<DataUsageEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: DataUsageEntity)

@@ -1,7 +1,9 @@
 package com.example.ui.settings
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.backup.BackupManager
 import com.example.data.engine.EngineState
 import com.example.data.engine.EngineUpdateResult
 import com.example.data.engine.RemoteServerClient
@@ -30,6 +32,8 @@ data class SettingsFeedback(
     val freeStorageLabel: String = "",
     val isTestingRemoteServer: Boolean = false,
     val remoteServerStatus: String = "",
+    val isProcessingBackup: Boolean = false,
+    val storedCookiesCount: Int = 0,
 )
 
 @HiltViewModel
@@ -38,6 +42,7 @@ class SettingsViewModel @Inject constructor(
     private val youtubeDlEngine: YoutubeDlEngine,
     private val remoteServerClient: RemoteServerClient,
     private val storageHelper: StorageHelper,
+    private val backupManager: BackupManager,
     dataUsageRepository: DataUsageRepository,
     val cookieStoreHelper: CookieStoreHelper,
 ) : ViewModel() {
@@ -60,13 +65,19 @@ class SettingsViewModel @Inject constructor(
     val isUpdatingEngine: StateFlow<Boolean> = youtubeDlEngine.isUpdating
 
     private val _feedback = MutableStateFlow(
-        SettingsFeedback(freeStorageLabel = storageHelper.formatBytes(storageHelper.getAvailableBytes())),
+        SettingsFeedback(
+            freeStorageLabel = storageHelper.formatBytes(storageHelper.getAvailableBytes()),
+            storedCookiesCount = cookieStoreHelper.getStoredCookiesCount(),
+        ),
     )
     val feedback: StateFlow<SettingsFeedback> = _feedback.asStateFlow()
 
     fun refreshStorage() {
         _feedback.update {
-            it.copy(freeStorageLabel = storageHelper.formatBytes(storageHelper.getAvailableBytes()))
+            it.copy(
+                freeStorageLabel = storageHelper.formatBytes(storageHelper.getAvailableBytes()),
+                storedCookiesCount = cookieStoreHelper.getStoredCookiesCount(),
+            )
         }
     }
 
@@ -217,6 +228,91 @@ class SettingsViewModel @Inject constructor(
                 is EngineUpdateResult.Failed -> "Falha ao atualizar: ${result.reason}"
             }
             _feedback.update { it.copy(message = message) }
+        }
+    }
+
+    fun exportBackup(uri: Uri, includeSecrets: Boolean) {
+        viewModelScope.launch {
+            _feedback.update { it.copy(isProcessingBackup = true) }
+            val result = backupManager.exportToUri(uri, includeSecrets)
+            val updatedCookies = cookieStoreHelper.getStoredCookiesCount()
+            result.fold(
+                onSuccess = { summary ->
+                    val sizeLabel = storageHelper.formatBytes(summary.bytesWritten.toLong())
+                    val details = buildList {
+                        add("preferências")
+                        if (summary.includesSecrets && summary.cookiesCount > 0) {
+                            add("${summary.cookiesCount} cookies")
+                        }
+                        if (summary.savedLinksCount > 0) {
+                            add("${summary.savedLinksCount} salvos")
+                        }
+                        if (summary.historyCount > 0) {
+                            add("${summary.historyCount} histórico")
+                        }
+                    }.joinToString(", ")
+                    _feedback.update {
+                        it.copy(
+                            isProcessingBackup = false,
+                            storedCookiesCount = updatedCookies,
+                            message = "Backup salvo ($sizeLabel): $details",
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _feedback.update {
+                        it.copy(
+                            isProcessingBackup = false,
+                            storedCookiesCount = updatedCookies,
+                            message = "Falha ao exportar: ${err.localizedMessage ?: "erro"}",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun importBackup(uri: Uri) {
+        viewModelScope.launch {
+            _feedback.update { it.copy(isProcessingBackup = true) }
+            val result = backupManager.importFromUri(uri)
+            val updatedCookies = cookieStoreHelper.getStoredCookiesCount()
+            result.fold(
+                onSuccess = { summary ->
+                    val msg = if (summary.wasCookiesOnlyFile) {
+                        "${summary.cookiesImported} cookies importados para o app e navegador!"
+                    } else {
+                        val parts = buildList {
+                            if (summary.preferencesRestored) add("preferências")
+                            if (summary.cookiesImported > 0) add("${summary.cookiesImported} cookies")
+                            if (summary.savedLinksImported > 0) add("${summary.savedLinksImported} salvos")
+                            if (summary.historyImported > 0) add("${summary.historyImported} histórico")
+                            if (summary.dataUsageImported > 0) add("consumo")
+                        }
+                        if (parts.isEmpty()) {
+                            "Backup lido (nenhum dado novo para importar)"
+                        } else {
+                            "Restaurado: ${parts.joinToString(", ")}"
+                        }
+                    }
+                    _feedback.update {
+                        it.copy(
+                            isProcessingBackup = false,
+                            storedCookiesCount = updatedCookies,
+                            message = msg,
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _feedback.update {
+                        it.copy(
+                            isProcessingBackup = false,
+                            storedCookiesCount = updatedCookies,
+                            message = "Falha ao importar: ${err.localizedMessage ?: "arquivo inválido"}",
+                        )
+                    }
+                },
+            )
         }
     }
 
