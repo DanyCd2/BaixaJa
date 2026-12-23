@@ -70,8 +70,12 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.platform.LocalContext
 import com.example.data.backup.BackupManager
+import com.example.data.util.DiagnosticLogger
 import com.example.data.util.SafFolderHelper
 import com.example.domain.model.DownloadDestinationMode
 import com.example.domain.model.RemoteServerMode
@@ -99,6 +103,8 @@ fun SettingsScreen(
     onDisconnectRemoteServer: () -> Unit = {},
     onExportBackup: (Uri, Boolean) -> Unit = { _, _ -> },
     onImportBackup: (Uri) -> Unit = {},
+    onExportReport: (Uri) -> Unit = {},
+    onClearLogs: () -> Unit = {},
     onUpdateEngineClicked: () -> Unit,
     onRefreshStorage: () -> Unit,
     onMessageShown: () -> Unit,
@@ -108,6 +114,7 @@ fun SettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var showExportDialog by remember { mutableStateOf(false) }
     var includeSecretsInExport by remember { mutableStateOf(true) }
+    var showLogDialog by remember { mutableStateOf(false) }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -131,6 +138,14 @@ fun SettingsScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             onImportBackup(uri)
+        }
+    }
+
+    val exportReportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onExportReport(uri)
         }
     }
 
@@ -821,6 +836,62 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            item(key = "diagnostic_report_section") {
+                SettingsSectionCard(title = stringResource(R.string.diag_section_title)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Description,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = stringResource(R.string.diag_events_count, feedback.logEntryCount),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                exportReportLauncher.launch(DiagnosticLogger.defaultReportFileName())
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("save_diagnostic_report_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.diag_save_btn),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onRefreshStorage()
+                                showLogDialog = true
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("view_diagnostic_log_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.diag_view_btn),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
@@ -890,6 +961,54 @@ fun SettingsScreen(
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text(text = stringResource(R.string.btn_cancel))
+                }
+            },
+        )
+    }
+
+    if (showLogDialog) {
+        val logText = feedback.recentLogText.ifBlank { stringResource(R.string.diag_empty) }
+        AlertDialog(
+            onDismissRequest = { showLogDialog = false },
+            title = { Text(text = stringResource(R.string.diag_section_title)) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                ) {
+                    Text(
+                        text = logText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showLogDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(text = stringResource(R.string.btn_ok))
+                }
+            },
+            dismissButton = {
+                if (feedback.logEntryCount > 0) {
+                    TextButton(
+                        onClick = {
+                            onClearLogs()
+                            showLogDialog = false
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("clear_diagnostic_log_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.diag_clear_btn),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             },
         )

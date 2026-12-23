@@ -63,6 +63,7 @@ class DownloadWorker @AssistedInject constructor(
     private val dataUsageRepository: DataUsageRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val networkMonitor: NetworkMonitor,
+    private val diagnosticLogger: com.example.data.util.DiagnosticLogger,
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
@@ -77,9 +78,11 @@ class DownloadWorker @AssistedInject constructor(
         val prefs = preferencesRepository.preferencesFlow.first()
         val requireWifi = entity.wifiOnly || prefs.wifiOnly
         if (!networkMonitor.isConnected() || (requireWifi && !networkMonitor.isWifi())) {
+            diagnosticLogger.log("DOWNLOAD", "Aguardando rede: ${entity.url}")
             downloadDao.updateStatus(downloadId, DownloadStatus.QUEUED.name, "Aguardando rede")
             return Result.retry()
         }
+        diagnosticLogger.log("DOWNLOAD", "Iniciado (#$downloadId, ${entity.formatLabel.ifBlank { entity.formatSelector }}): ${entity.url}")
 
         val processId = "dl_$downloadId"
         val tempDir = File(appContext.filesDir, "downloads/$downloadId")
@@ -280,6 +283,7 @@ class DownloadWorker @AssistedInject constructor(
                     onSuccess = { saved ->
                         tempDir.deleteRecursively()
                         dataUsageRepository.addDownloadedBytes(saved.bytes)
+                        diagnosticLogger.log("DOWNLOAD", "Concluído (#$downloadId, ${saved.bytes} bytes)")
                         downloadDao.markCompleted(
                             id = downloadId,
                             mediaUri = saved.uri.toString(),
@@ -293,6 +297,7 @@ class DownloadWorker @AssistedInject constructor(
                         Result.success()
                     },
                     onFailure = { err ->
+                        diagnosticLogger.log("DOWNLOAD_ERRO", "Salvar arquivo (#$downloadId): ${err.localizedMessage.orEmpty()}")
                         downloadDao.updateStatus(
                             downloadId,
                             DownloadStatus.ERROR.name,
@@ -322,6 +327,7 @@ class DownloadWorker @AssistedInject constructor(
                     )
 
                 if (isNetworkIssue) {
+                    diagnosticLogger.log("DOWNLOAD", "Queda de rede (#$downloadId), aguardando retorno: $rawMsg")
                     downloadDao.updateStatus(
                         downloadId,
                         DownloadStatus.QUEUED.name,
@@ -330,6 +336,7 @@ class DownloadWorker @AssistedInject constructor(
                     showPausedNotification(notifId, downloadId, entity.title)
                     Result.retry()
                 } else {
+                    diagnosticLogger.log("DOWNLOAD_ERRO", "#$downloadId (${entity.url}) -> $rawMsg")
                     val humanMsg = if (err is RemoteUnreachableException) {
                         err.localizedMessage ?: "Servidor externo indisponível."
                     } else {

@@ -302,37 +302,54 @@ def _fetch_tikwm_json(url: str) -> Optional[str]:
     wm_u = abs_u(str(data.get("wmplay") or ""))
     music_u = abs_u(str(data.get("music") or ""))
 
-    if hd_u:
+    hd_size = int(data.get("hd_size") or 0)
+    sd_size = int(data.get("size") or 0)
+    wm_size = int(data.get("wm_size") or 0)
+    same_hd_sd = hd_size > 0 and sd_size > 0 and hd_size == sd_size
+
+    if hd_u and hd_u != play_u and not same_hd_sd:
         fmt = {
             "format_id": "hd",
-            "format_note": "HD sem marca d'água",
+            "format_note": "HD sem marca",
             "ext": "mp4",
             "protocol": "https",
             "vcodec": "h264",
             "acodec": "aac",
-            "height": 1080,
             "url": hd_u,
             "http_headers": headers,
         }
-        if int(data.get("hd_size") or 0) > 0:
-            fmt["filesize"] = int(data["hd_size"])
+        if hd_size > 0:
+            fmt["filesize"] = hd_size
         formats.append(fmt)
-    if play_u and play_u != hd_u:
+    if play_u:
         fmt = {
             "format_id": "sd",
-            "format_note": "Sem marca d'água",
+            "format_note": "Padrão sem marca",
             "ext": "mp4",
             "protocol": "https",
             "vcodec": "h264",
             "acodec": "aac",
-            "height": 720,
             "url": play_u,
             "http_headers": headers,
         }
-        if int(data.get("size") or 0) > 0:
-            fmt["filesize"] = int(data["size"])
+        if sd_size > 0:
+            fmt["filesize"] = sd_size
         formats.append(fmt)
-    if not formats and wm_u:
+    elif hd_u and not formats:
+        fmt = {
+            "format_id": "hd",
+            "format_note": "HD sem marca",
+            "ext": "mp4",
+            "protocol": "https",
+            "vcodec": "h264",
+            "acodec": "aac",
+            "url": hd_u,
+            "http_headers": headers,
+        }
+        if hd_size > 0:
+            fmt["filesize"] = hd_size
+        formats.append(fmt)
+    if wm_u and wm_u != play_u and wm_u != hd_u:
         fmt = {
             "format_id": "wm",
             "format_note": "Com marca d'água",
@@ -343,8 +360,8 @@ def _fetch_tikwm_json(url: str) -> Optional[str]:
             "url": wm_u,
             "http_headers": headers,
         }
-        if int(data.get("wm_size") or 0) > 0:
-            fmt["filesize"] = int(data["wm_size"])
+        if wm_size > 0:
+            fmt["filesize"] = wm_size
         formats.append(fmt)
     if music_u:
         formats.append({

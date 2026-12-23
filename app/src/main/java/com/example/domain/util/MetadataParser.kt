@@ -251,7 +251,7 @@ object MetadataParser {
             }
             val customLabel = when {
                 inferredHeight > 0 -> null
-                namedBadge != null -> namedBadge
+                namedBadge != null -> formatNote.takeIf { it.isNotBlank() && it.length <= 24 } ?: namedBadge
                 looksLikeVideo -> formatNote.ifBlank { formatId.uppercase() }
                 else -> null
             }
@@ -266,7 +266,7 @@ object MetadataParser {
                 RawFmt(
                     id = formatId,
                     ext = ext,
-                    height = if (inferredHeight > 0) inferredHeight else sortHeight,
+                    height = inferredHeight,
                     sortHeight = sortHeight,
                     customLabel = customLabel,
                     fps = fps,
@@ -470,6 +470,10 @@ object MetadataParser {
                 "Vídeo indisponível, removido ou privado."
             "indisponível neste dispositivo" in lower || "motor yt-dlp" in lower ->
                 "Motor yt-dlp indisponível neste dispositivo. Tente reiniciar o app."
+            isTelegram && (
+                "media is too big" in lower || "muito grande" in lower ||
+                    ">20 mb" in lower || "mtproto" in lower || "preview público" in lower
+                ) -> cleanedRaw
             isTelegram ->
                 "Falha ao obter o vídeo do Telegram. Apenas publicações de canais públicos (t.me/canal/123) são compatíveis."
             cleanedRaw.isBlank() ->

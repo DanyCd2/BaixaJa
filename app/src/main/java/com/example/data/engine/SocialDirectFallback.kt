@@ -74,10 +74,13 @@ class SocialDirectFallback @Inject constructor() {
                 if (parsedJson == null) {
                     val combinedLower = embedHtml.lowercase()
                     val tooLargeForWeb = "media is too big" in combinedLower ||
+                        "not_supported" in combinedLower ||
                         "not supported in your browser" in combinedLower ||
                         "tgme_widget_message_video_player" in combinedLower
                     if (tooLargeForWeb) {
-                        error("O Telegram não liberou o player web deste vídeo (arquivo muito grande para o preview público).")
+                        val durText = TG_DURATION_REGEX.find(embedHtml)?.groupValues?.getOrNull(1)?.trim()
+                        val durSuffix = if (!durText.isNullOrBlank()) " (duração: $durText)" else ""
+                        error("O Telegram bloqueia na web vídeos grandes (>20 MB), mesmo em canais públicos$durSuffix. Sites que baixam esse arquivo usam a API oficial do Telegram (MTProto).")
                     }
                     error("Não foi possível extrair o vídeo deste link do Telegram. Confira se o canal é público (t.me/canal/123).")
                 }
@@ -177,42 +180,56 @@ class SocialDirectFallback @Inject constructor() {
         val resolvedWm = absUrl(wmUrl)
         val resolvedMusic = absUrl(musicUrl)
 
-        if (resolvedHd.isNotBlank()) {
-            val hdSize = data.optLong("hd_size", 0L)
+        val hdSize = data.optLong("hd_size", 0L)
+        val sdSize = data.optLong("size", 0L)
+        val wmSize = data.optLong("wm_size", 0L)
+        val hdIsSameSizeAsSd = hdSize > 0L && sdSize > 0L && hdSize == sdSize
+
+        if (resolvedHd.isNotBlank() && resolvedHd != resolvedPlay && !hdIsSameSizeAsSd) {
             formats.put(
                 JSONObject().apply {
                     put("format_id", "hd")
-                    put("format_note", "HD sem marca d'água")
+                    put("format_note", "HD sem marca")
                     put("ext", "mp4")
                     put("protocol", "https")
                     put("vcodec", "h264")
                     put("acodec", "aac")
-                    put("height", 1080)
                     if (hdSize > 0L) put("filesize", hdSize)
                     put("url", resolvedHd)
                     put("http_headers", headersObj)
                 },
             )
         }
-        if (resolvedPlay.isNotBlank() && resolvedPlay != resolvedHd) {
-            val sdSize = data.optLong("size", 0L)
+        if (resolvedPlay.isNotBlank()) {
             formats.put(
                 JSONObject().apply {
                     put("format_id", "sd")
-                    put("format_note", "Sem marca d'água")
+                    put("format_note", "Padrão sem marca")
                     put("ext", "mp4")
                     put("protocol", "https")
                     put("vcodec", "h264")
                     put("acodec", "aac")
-                    put("height", 720)
                     if (sdSize > 0L) put("filesize", sdSize)
                     put("url", resolvedPlay)
                     put("http_headers", headersObj)
                 },
             )
+        } else if (resolvedHd.isNotBlank() && formats.length() == 0) {
+            formats.put(
+                JSONObject().apply {
+                    put("format_id", "hd")
+                    put("format_note", "HD sem marca")
+                    put("ext", "mp4")
+                    put("protocol", "https")
+                    put("vcodec", "h264")
+                    put("acodec", "aac")
+                    if (hdSize > 0L) put("filesize", hdSize)
+                    put("url", resolvedHd)
+                    put("http_headers", headersObj)
+                },
+            )
         }
-        if (formats.length() == 0 && resolvedWm.isNotBlank()) {
-            val wmSize = data.optLong("wm_size", 0L)
+        if (resolvedWm.isNotBlank() && resolvedWm != resolvedPlay && resolvedWm != resolvedHd) {
             formats.put(
                 JSONObject().apply {
                     put("format_id", "wm")

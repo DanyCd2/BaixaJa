@@ -102,6 +102,7 @@ class MetadataAnalysisManager @Inject constructor(
     private val preferencesRepository: UserPreferencesRepository,
     private val cookieStoreHelper: CookieStoreHelper,
     private val networkMonitor: NetworkMonitor,
+    private val diagnosticLogger: com.example.data.util.DiagnosticLogger,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json {
@@ -256,6 +257,7 @@ class MetadataAnalysisManager @Inject constructor(
                         }
                     }
                     analyzedVideoDao.updateStatus(id = id, status = STATUS_ANALYZING, errorMessage = null)
+                    diagnosticLogger.log("ANALISE", "Iniciada: $url")
                     val prefs = preferencesRepository.preferencesFlow.first()
                     val remoteBaseUrl = if (prefs.useRemoteServer) {
                         RemoteServerClient.normalizeBaseUrl(prefs.remoteServerUrl)
@@ -311,6 +313,9 @@ class MetadataAnalysisManager @Inject constructor(
                     }
                     currentCoroutineContext().ensureActive()
                     val fastErrMsg = fastDirectResult?.exceptionOrNull()?.message.orEmpty().lowercase()
+                    fastDirectResult?.exceptionOrNull()?.let { fastErr ->
+                        diagnosticLogger.log("ANALISE", "Via direta falhou ($url): ${fastErr.message.orEmpty()}")
+                    }
                     val fastConfirmedDrm = isYouTube && (
                         "drm" in fastErrMsg || "widevine" in fastErrMsg || "fairplay" in fastErrMsg
                         )
@@ -389,6 +394,8 @@ class MetadataAnalysisManager @Inject constructor(
                     }
                     finalResult.fold(
                         onSuccess = { metadata ->
+                            val formatCount = metadata.formatOptions.count { !it.isSpecialPreset }
+                            diagnosticLogger.log("ANALISE", "OK (${metadata.sourceSite}, $formatCount formatos): $url")
                             val encoded = runCatching { json.encodeToString(metadata) }.getOrNull()
                             analyzedVideoDao.markReady(
                                 id = id,
@@ -397,7 +404,7 @@ class MetadataAnalysisManager @Inject constructor(
                                 sourceSite = metadata.sourceSite,
                                 thumbnailUrl = metadata.thumbnailUrl,
                                 durationSeconds = metadata.durationSeconds,
-                                formatCount = metadata.formatOptions.count { !it.isSpecialPreset },
+                                formatCount = formatCount,
                                 metadataJson = encoded.orEmpty(),
                             )
                         },
@@ -405,10 +412,12 @@ class MetadataAnalysisManager @Inject constructor(
                             // Do not overwrite user-initiated pause
                             val latest = analyzedVideoDao.getById(id)
                             if (latest != null && latest.status != STATUS_PAUSED) {
+                                val rawCause = err.localizedMessage.orEmpty()
+                                diagnosticLogger.log("ANALISE_ERRO", "$url -> $rawCause")
                                 val friendly = if (err is RemoteUnreachableException) {
                                     err.localizedMessage ?: "Servidor externo indisponível."
                                 } else {
-                                    MetadataParser.classifyError(url, err.localizedMessage)
+                                    MetadataParser.classifyError(url, rawCause)
                                 }
                                 analyzedVideoDao.updateStatus(
                                     id = id,

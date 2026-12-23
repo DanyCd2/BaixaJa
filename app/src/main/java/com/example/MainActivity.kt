@@ -306,6 +306,8 @@ class MainActivity : ComponentActivity() {
                                 onDisconnectRemoteServer = vm::disconnectRemoteServer,
                                 onExportBackup = vm::exportBackup,
                                 onImportBackup = vm::importBackup,
+                                onExportReport = vm::exportReport,
+                                onClearLogs = vm::clearLogs,
                                 onUpdateEngineClicked = vm::updateYoutubeDlNow,
                                 onRefreshStorage = vm::refreshStorage,
                                 onMessageShown = vm::clearMessage,

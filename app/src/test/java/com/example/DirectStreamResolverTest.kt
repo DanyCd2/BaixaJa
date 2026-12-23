@@ -455,12 +455,48 @@ class DirectStreamResolverTest {
         val real = meta.formatOptions.filter { !it.isSpecialPreset }
         assertEquals(2, real.size)
         assertEquals("hd/best", real.first { it.id == "hd" }.formatSelector)
+        assertEquals("HD sem marca", real.first { it.id == "hd" }.resolutionLabel)
+        assertEquals(0, real.first { it.id == "hd" }.height)
         assertEquals(8_500_000L, real.first { it.id == "hd" }.estimatedBytes)
         assertEquals("sd/best", real.first { it.id == "sd" }.formatSelector)
+        assertEquals("Padrão sem marca", real.first { it.id == "sd" }.resolutionLabel)
 
         val audioPlan = DirectStreamResolver.resolve(raw, "bestaudio/best", isAudioOnly = true)
         assertTrue(audioPlan is DirectStreamPlan.Single)
         assertEquals("https://cdn.tikwm.example/audio.mp3", (audioPlan as DirectStreamPlan.Single).target.url)
+    }
+
+    @Test
+    fun `tiktok tikwm deduplicates equal-size hd and sd and includes watermark option`() {
+        val tikwmJson = """
+            {
+              "code": 0,
+              "data": {
+                "id": "7350000001",
+                "title": "Mesmo tamanho",
+                "duration": 15,
+                "hdplay": "https://cdn.tikwm.example/hd.mp4",
+                "hd_size": 5000000,
+                "play": "https://cdn.tikwm.example/sd.mp4",
+                "size": 5000000,
+                "wmplay": "https://cdn.tikwm.example/wm.mp4",
+                "wm_size": 5200000,
+                "author": { "nickname": "Criador" }
+              }
+            }
+        """.trimIndent()
+
+        val fallback = com.example.data.engine.SocialDirectFallback()
+        val parsed = fallback.parseTikWmResponse("https://www.tiktok.com/@c/video/7350000001", tikwmJson)
+        assertNotNull(parsed)
+        val meta = com.example.domain.util.MetadataParser.parseJson(
+            "https://www.tiktok.com/@c/video/7350000001",
+            parsed!!.toString(),
+        )
+        val real = meta.formatOptions.filter { !it.isSpecialPreset }
+        assertEquals(2, real.size)
+        assertTrue(real.any { it.id == "sd" && it.resolutionLabel == "Padrão sem marca" })
+        assertTrue(real.any { it.id == "wm" && it.resolutionLabel == "Com marca d'água" })
     }
 
     @Test
@@ -471,5 +507,17 @@ class DirectStreamResolverTest {
         )
         assertTrue(msg.contains("t.me/canal/123"))
         assertTrue(!msg.contains("Navegador interno"))
+    }
+
+    @Test
+    fun `telegram too-big web limit error message is preserved clearly`() {
+        val raw = "O Telegram bloqueia na web vídeos grandes (>20 MB), mesmo em canais públicos (duração: 2:02:41). Sites que baixam esse arquivo usam a API oficial do Telegram (MTProto)."
+        val msg = com.example.domain.util.MetadataParser.classifyError(
+            "https://t.me/minidramastv/57712",
+            raw,
+        )
+        assertTrue(msg.contains(">20 MB"))
+        assertTrue(msg.contains("2:02:41"))
+        assertTrue(msg.contains("MTProto"))
     }
 }

@@ -250,4 +250,12 @@
     <string name="backup_export_warning">Este arquivo contém seus logins e chaves privadas. Guarde apenas no seu celular ou nuvem privada — nunca publique no GitHub.</string>
     <string name="backup_export_confirm">Escolher onde salvar</string>
     <string name="backup_working">Processando backup…</string>
+
+    <!-- Diagnostic Report / Log -->
+    <string name="diag_section_title">Relatório de diagnóstico</string>
+    <string name="diag_events_count">%1$d eventos recentes (sem senhas nem cookies)</string>
+    <string name="diag_save_btn">Salvar relatório</string>
+    <string name="diag_view_btn">Ver</string>
+    <string name="diag_clear_btn">Limpar</string>
+    <string name="diag_empty">Nenhum evento registrado ainda.</string>
 </resources>

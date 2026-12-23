@@ -12,6 +12,8 @@ import com.example.data.preferences.UserPreferences
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.DataUsageRepository
 import com.example.data.util.CookieStoreHelper
+import com.example.data.util.DiagnosticLogger
+import com.example.data.util.NetworkMonitor
 import com.example.data.util.StorageHelper
 import com.example.domain.model.DataUsageSummary
 import com.example.domain.model.DefaultQualityMode
@@ -34,6 +36,8 @@ data class SettingsFeedback(
     val remoteServerStatus: String = "",
     val isProcessingBackup: Boolean = false,
     val storedCookiesCount: Int = 0,
+    val logEntryCount: Int = 0,
+    val recentLogText: String = "",
 )
 
 @HiltViewModel
@@ -43,6 +47,8 @@ class SettingsViewModel @Inject constructor(
     private val remoteServerClient: RemoteServerClient,
     private val storageHelper: StorageHelper,
     private val backupManager: BackupManager,
+    private val diagnosticLogger: DiagnosticLogger,
+    private val networkMonitor: NetworkMonitor,
     dataUsageRepository: DataUsageRepository,
     val cookieStoreHelper: CookieStoreHelper,
 ) : ViewModel() {
@@ -68,6 +74,8 @@ class SettingsViewModel @Inject constructor(
         SettingsFeedback(
             freeStorageLabel = storageHelper.formatBytes(storageHelper.getAvailableBytes()),
             storedCookiesCount = cookieStoreHelper.getStoredCookiesCount(),
+            logEntryCount = diagnosticLogger.getEntryCount(),
+            recentLogText = diagnosticLogger.getRecentText(maxLines = 120),
         ),
     )
     val feedback: StateFlow<SettingsFeedback> = _feedback.asStateFlow()
@@ -77,6 +85,8 @@ class SettingsViewModel @Inject constructor(
             it.copy(
                 freeStorageLabel = storageHelper.formatBytes(storageHelper.getAvailableBytes()),
                 storedCookiesCount = cookieStoreHelper.getStoredCookiesCount(),
+                logEntryCount = diagnosticLogger.getEntryCount(),
+                recentLogText = diagnosticLogger.getRecentText(maxLines = 120),
             )
         }
     }
@@ -312,6 +322,55 @@ class SettingsViewModel @Inject constructor(
                         )
                     }
                 },
+            )
+        }
+    }
+
+    fun exportReport(uri: Uri) {
+        viewModelScope.launch {
+            val prefs = preferences.value
+            val engineVer = (engineState.value as? EngineState.Ready)?.version.orEmpty()
+            val netLabel = when {
+                !networkMonitor.isConnected() -> "Sem conexão"
+                networkMonitor.isWifi() -> "Wi-Fi"
+                else -> "Dados móveis"
+            }
+            val result = diagnosticLogger.exportReportToUri(
+                uri = uri,
+                engineVersion = engineVer,
+                cookiesCount = cookieStoreHelper.getStoredCookiesCount(),
+                remoteEnabled = prefs.useRemoteServer,
+                remoteUrl = prefs.remoteServerUrl,
+                remoteMode = prefs.remoteServerMode.name,
+                networkLabel = netLabel,
+            )
+            result.fold(
+                onSuccess = { bytes ->
+                    val sizeLabel = storageHelper.formatBytes(bytes.toLong())
+                    _feedback.update {
+                        it.copy(
+                            logEntryCount = diagnosticLogger.getEntryCount(),
+                            recentLogText = diagnosticLogger.getRecentText(maxLines = 120),
+                            message = "Relatório salvo ($sizeLabel)!",
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _feedback.update {
+                        it.copy(message = "Erro ao salvar relatório: ${err.localizedMessage ?: "falha"}")
+                    }
+                },
+            )
+        }
+    }
+
+    fun clearLogs() {
+        diagnosticLogger.clear()
+        _feedback.update {
+            it.copy(
+                logEntryCount = 0,
+                recentLogText = "",
+                message = "Relatório limpo.",
             )
         }
     }

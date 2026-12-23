@@ -197,4 +197,15 @@ class BackupManagerTest {
         assertEquals("tt_chain_token", cookies[1].name)
         assertTrue(cookies[1].expiryEpochSeconds > 0L)
     }
+
+    @Test
+    fun `diagnostic logger redacts cookies api keys and query tokens`() {
+        val raw = "GET https://example.com/v?token=abc123&sig=xyz Cookie: SID=secret99 X-API-Key: mykey42"
+        val cleaned = com.example.data.util.DiagnosticLogger.redactSensitive(raw)
+        assertFalse(cleaned.contains("abc123"))
+        assertFalse(cleaned.contains("xyz"))
+        assertFalse(cleaned.contains("secret99"))
+        assertFalse(cleaned.contains("mykey42"))
+        assertTrue(cleaned.contains("[ocultado]"))
+    }
 }
