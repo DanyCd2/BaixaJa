@@ -43,7 +43,7 @@ jobs:
             local label="$2"
             local sha256
             sha256="$(keytool -list -v -keystore "$ks" -storepass android -alias androiddebugkey \
-              | awk -F'SHA256: ' '/SHA256:/ {print $2; exit}')"
+              | awk -F'SHA256: ' '/SHA256:/ && !f {print $2; f=1}')"
             echo "Keystore source: $label"
             echo "Public SHA-256 fingerprint: ${sha256:-unknown}"
             {
@@ -60,12 +60,12 @@ jobs:
               exit 1
             fi
             keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null
-            print_cert "GitHub Secret (DEBUG_KEYSTORE_BASE64)"
+            print_cert "debug.keystore" "GitHub Secret (DEBUG_KEYSTORE_BASE64)"
           elif [ -s debug.keystore.base64 ]; then
             tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
             keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null
             echo "::warning::Arquivo debug.keystore.base64 detectado no repositorio. Em repositorio publico, prefira move-lo para Settings -> Secrets -> DEBUG_KEYSTORE_BASE64 e remove-lo do Git."
-            print_cert "Arquivo debug.keystore.base64"
+            print_cert "debug.keystore" "Arquivo debug.keystore.base64"
           elif [ "${ALLOW_EPHEMERAL_KEY}" = "true" ]; then
             echo "::warning::DEBUG_KEYSTORE_BASE64 nao configurado. Esta build usara uma chave aleatoria temporaria e NAO podera atualizar por cima de instalacoes anteriores."
           else
@@ -96,12 +96,12 @@ jobs:
           if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
             CERT_INFO="$("$BUILD_TOOLS_DIR/apksigner" verify --print-certs "$APK_PATH")"
             echo "$CERT_INFO"
-            APK_SHA="$(echo "$CERT_INFO" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/ {print $2; exit}')"
+            APK_SHA="$(printf '%s\n' "$CERT_INFO" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/ && !f {print $2; f=1}')"
             echo "APK SHA-256: $APK_SHA"
             echo "- APK SHA-256: \`$APK_SHA\`" >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/aapt2" ]; then
-            BADGING="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | head -n 1)"
+            BADGING="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | awk 'NR==1 {line=$0} END {print line}')"
             echo "$BADGING"
             echo "- Pacote/Versao: \`$BADGING\`" >> "$GITHUB_STEP_SUMMARY"
           fi
