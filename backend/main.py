@@ -1,3 +1,4 @@
+import html as html_lib
 import base64
 import hashlib
 import hmac
@@ -14,7 +15,8 @@ import time
 import uuid
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
+from urllib.request import Request as UrlRequest, urlopen
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
@@ -112,6 +114,269 @@ def is_dedicated_playlist_url(url: str) -> bool:
     has_list = "list=" in lower
     has_video = ("v=" in lower) or ("youtu.be/" in lower) or ("/shorts/" in lower)
     return has_list and not has_video
+
+
+_SOCIAL_WEB_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+)
+_TG_PUBLIC_RE = re.compile(r"^/(?:s/)?([a-zA-Z0-9_]{3,})(?:/\d+)?/(\d+)/?$")
+_VIDEO_SRC_RE = re.compile(r'<video\b[^>]*\bsrc=["\']([^"\']+)["\']', re.IGNORECASE)
+_SOURCE_SRC_RE = re.compile(r'<source\b[^>]*\bsrc=["\']([^"\']+)["\']', re.IGNORECASE)
+_TG_OWNER_RE = re.compile(
+    r'class=["\'][^"\']*tgme_widget_message_owner_name[^"\']*["\'][^>]*>([\s\S]*?)</a>',
+    re.IGNORECASE,
+)
+_TG_TEXT_RE = re.compile(
+    r'class=["\'][^"\']*tgme_widget_message_text[^"\']*["\'][^>]*>([\s\S]*?)</div>',
+    re.IGNORECASE,
+)
+_TG_THUMB_RE = re.compile(
+    r'tgme_widget_message_video_thumb[^>]*style=["\'][^"\']*background-image:url\(["\']?([^"\')]+)["\']?\)',
+    re.IGNORECASE,
+)
+_TG_OG_IMG_RE = re.compile(
+    r'<meta[^>]*property=["\']og:image["\'][^>]*content=["\']([^"\']+)["\']',
+    re.IGNORECASE,
+)
+_TG_DUR_RE = re.compile(
+    r'class=["\'][^"\']*message_video_duration[^"\']*["\'][^>]*>\s*([0-9:]+)\s*</',
+    re.IGNORECASE,
+)
+
+
+def _is_tiktok_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower().removeprefix("www.").removeprefix("m.")
+    return (
+        host == "tiktok.com"
+        or host.endswith(".tiktok.com")
+        or host in ("vm.tiktok.com", "vt.tiktok.com")
+    )
+
+
+def _parse_telegram_post_ref(url: str) -> Optional[Tuple[str, str]]:
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    if host not in ("t.me", "telegram.me", "telegram.org"):
+        return None
+    path = parsed.path or ""
+    if path.startswith(("/c/", "/+", "/joinchat/")):
+        return None
+    m = _TG_PUBLIC_RE.match(path)
+    if not m:
+        return None
+    channel, post_id = m.group(1), m.group(2)
+    if channel.lower() in ("c", "s"):
+        return None
+    return channel, post_id
+
+
+def _http_get_text(url: str, referer: str, accept: str = "text/html,*/*;q=0.8", timeout: int = 10) -> str:
+    req = UrlRequest(
+        url,
+        headers={
+            "User-Agent": _SOCIAL_WEB_UA,
+            "Accept": accept,
+            "Referer": referer,
+            "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+        },
+    )
+    with urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def _strip_tg_html(raw: str) -> str:
+    no_br = re.sub(r"<br\s*/?>", " ", raw, flags=re.IGNORECASE)
+    no_tags = re.sub(r"<[^>]+>", "", no_br)
+    return html_lib.unescape(no_tags)
+
+
+def _parse_duration_sec(text: str) -> float:
+    parts = [int(p) for p in text.strip().split(":") if p.isdigit()]
+    if len(parts) == 2:
+        return float(parts[0] * 60 + parts[1])
+    if len(parts) == 3:
+        return float(parts[0] * 3600 + parts[1] * 60 + parts[2])
+    return 0.0
+
+
+def _parse_telegram_embed_html(requested_url: str, channel: str, post_id: str, html_text: str) -> Optional[str]:
+    candidates: List[str] = []
+    for regex in (_VIDEO_SRC_RE, _SOURCE_SRC_RE):
+        for m in regex.finditer(html_text):
+            u = html_lib.unescape(m.group(1).strip())
+            if u.startswith(("http://", "https://")) and u not in candidates:
+                candidates.append(u)
+    if not candidates:
+        return None
+    candidates.sort(key=lambda u: (3 if "telesco.pe" in u.lower() else (2 if ".mp4" in u.lower() else 1)), reverse=True)
+    owner_m = _TG_OWNER_RE.search(html_text)
+    owner = _strip_tg_html(owner_m.group(1)).strip() if owner_m else ""
+    owner = owner or channel
+    text_m = _TG_TEXT_RE.search(html_text)
+    caption = re.sub(r"\s+", " ", _strip_tg_html(text_m.group(1))).strip()[:100] if text_m else ""
+    caption = caption or f"Vídeo de {owner} #{post_id}"
+    thumb_m = _TG_THUMB_RE.search(html_text) or _TG_OG_IMG_RE.search(html_text)
+    thumb = html_lib.unescape(thumb_m.group(1).strip()) if thumb_m else ""
+    dur_m = _TG_DUR_RE.search(html_text)
+    duration = _parse_duration_sec(dur_m.group(1)) if dur_m else 0.0
+    headers = {"User-Agent": _SOCIAL_WEB_UA, "Referer": "https://t.me/"}
+    formats = [
+        {
+            "format_id": "tg_video" if i == 0 else f"tg_video_{i}",
+            "format_note": "Telegram MP4",
+            "ext": "mp4",
+            "protocol": "https",
+            "vcodec": "h264",
+            "acodec": "aac",
+            "url": v_url,
+            "http_headers": headers,
+        }
+        for i, v_url in enumerate(candidates)
+    ]
+    payload = {
+        "id": f"{channel}_{post_id}",
+        "title": caption,
+        "uploader": owner,
+        "channel": owner,
+        "extractor": "Telegram",
+        "extractor_key": "Telegram",
+        "webpage_url": requested_url,
+        "duration": duration,
+        "formats": formats,
+    }
+    if thumb.startswith("http"):
+        payload["thumbnail"] = thumb
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _fetch_telegram_public_json(url: str) -> Optional[str]:
+    ref = _parse_telegram_post_ref(url)
+    if not ref:
+        return None
+    channel, post_id = ref
+    for target in (
+        f"https://t.me/{channel}/{post_id}?embed=1&mode=tme",
+        f"https://t.me/s/{channel}/{post_id}",
+    ):
+        try:
+            body = _http_get_text(target, referer="https://t.me/", timeout=10)
+        except Exception:
+            continue
+        snippet = body
+        if "/s/" in target:
+            marker = f'data-post="{channel}/{post_id}"'
+            idx = body.lower().find(marker.lower())
+            if idx >= 0:
+                nxt = body.lower().find('data-post="', idx + len(marker))
+                snippet = body[idx:nxt] if nxt > idx else body[idx:]
+        parsed = _parse_telegram_embed_html(url, channel, post_id, snippet)
+        if parsed:
+            return parsed
+    return None
+
+
+def _fetch_tikwm_json(url: str) -> Optional[str]:
+    try:
+        api_url = f"https://www.tikwm.com/api/?url={quote(url, safe='')}&hd=1"
+        body = _http_get_text(api_url, referer="https://www.tikwm.com/", accept="application/json", timeout=10)
+        root = json.loads(body)
+        if root.get("code") != 0:
+            return None
+        data = root.get("data") or {}
+    except Exception:
+        return None
+
+    def abs_u(raw: str) -> str:
+        raw = (raw or "").strip()
+        if raw.startswith(("http://", "https://")):
+            return raw
+        if raw.startswith("/"):
+            return f"https://www.tikwm.com{raw}"
+        return ""
+
+    headers = {"User-Agent": _SOCIAL_WEB_UA, "Referer": "https://www.tikwm.com/"}
+    formats: List[dict] = []
+    hd_u = abs_u(str(data.get("hdplay") or ""))
+    play_u = abs_u(str(data.get("play") or ""))
+    wm_u = abs_u(str(data.get("wmplay") or ""))
+    music_u = abs_u(str(data.get("music") or ""))
+
+    if hd_u:
+        fmt = {
+            "format_id": "hd",
+            "format_note": "HD sem marca d'água",
+            "ext": "mp4",
+            "protocol": "https",
+            "vcodec": "h264",
+            "acodec": "aac",
+            "height": 1080,
+            "url": hd_u,
+            "http_headers": headers,
+        }
+        if int(data.get("hd_size") or 0) > 0:
+            fmt["filesize"] = int(data["hd_size"])
+        formats.append(fmt)
+    if play_u and play_u != hd_u:
+        fmt = {
+            "format_id": "sd",
+            "format_note": "Sem marca d'água",
+            "ext": "mp4",
+            "protocol": "https",
+            "vcodec": "h264",
+            "acodec": "aac",
+            "height": 720,
+            "url": play_u,
+            "http_headers": headers,
+        }
+        if int(data.get("size") or 0) > 0:
+            fmt["filesize"] = int(data["size"])
+        formats.append(fmt)
+    if not formats and wm_u:
+        fmt = {
+            "format_id": "wm",
+            "format_note": "Com marca d'água",
+            "ext": "mp4",
+            "protocol": "https",
+            "vcodec": "h264",
+            "acodec": "aac",
+            "url": wm_u,
+            "http_headers": headers,
+        }
+        if int(data.get("wm_size") or 0) > 0:
+            fmt["filesize"] = int(data["wm_size"])
+        formats.append(fmt)
+    if music_u:
+        formats.append({
+            "format_id": "music",
+            "format_note": "Áudio original",
+            "ext": "mp3",
+            "protocol": "https",
+            "vcodec": "none",
+            "acodec": "mp3",
+            "url": music_u,
+            "http_headers": headers,
+        })
+    if not formats:
+        return None
+    author_obj = data.get("author") or {}
+    author = (author_obj.get("nickname") or author_obj.get("unique_id") or "TikTok").strip()
+    title = (data.get("title") or "").strip()[:120] or f"Vídeo do TikTok - {author}"
+    thumb = abs_u(str(data.get("origin_cover") or data.get("cover") or ""))
+    payload = {
+        "id": str(data.get("id") or f"tiktok_{int(time.time())}"),
+        "title": title,
+        "uploader": author,
+        "channel": author,
+        "extractor": "TikTok",
+        "extractor_key": "TikTok",
+        "webpage_url": url,
+        "duration": max(0.0, float(data.get("duration") or 0.0)),
+        "formats": formats,
+    }
+    if thumb:
+        payload["thumbnail"] = thumb
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def sanitize_filename(raw: str) -> str:
@@ -466,6 +731,14 @@ def analyze(req: AnalyzeRequest):
         cookie_path = _write_temp_cookies(req.cookies_text, work_dir)
         is_yt = is_youtube_url(url)
         is_playlist = is_dedicated_playlist_url(url)
+        is_tg_public = _parse_telegram_post_ref(url) is not None
+        is_tiktok = _is_tiktok_url(url)
+
+        if is_tg_public:
+            tg_json = _fetch_telegram_public_json(url)
+            if tg_json:
+                _save_info_cache(url, tg_json, None)
+                return {"ok": True, "raw_json": tg_json, "client": "telegram_embed"}
 
         attempts = (
             _youtube_attempt_chain(None, has_cookies=cookie_path is not None)
@@ -569,6 +842,12 @@ def analyze(req: AnalyzeRequest):
             raw_out, used_client = best_degraded
             _save_info_cache(url, raw_out, None if used_client == "default" else used_client)
             return {"ok": True, "raw_json": raw_out, "client": used_client}
+
+        if is_tiktok:
+            tikwm_json = _fetch_tikwm_json(url)
+            if tikwm_json:
+                _save_info_cache(url, tikwm_json, None)
+                return {"ok": True, "raw_json": tikwm_json, "client": "tikwm"}
 
         raise HTTPException(status_code=502, detail=last_err[:500])
     finally:

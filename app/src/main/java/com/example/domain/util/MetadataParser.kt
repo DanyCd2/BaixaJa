@@ -440,7 +440,11 @@ object MetadataParser {
                 "O YouTube pediu verificação anti-robô para este IP (comum em emuladores, servidor em nuvem ou rede móvel). Entre na conta em Mais → Navegador para usar Cookies ou tente outra rede."
             "private" in lower || "login" in lower || "sign in" in lower || "cookies" in lower ||
                 "authentication" in lower || "logged-in" in lower ->
-                "Vídeo privado ou que exige login. Entre na sua conta pelo Navegador interno em Mais → Navegador."
+                if (isTelegram) {
+                    "Não foi possível baixar este vídeo do Telegram. Confira se o canal é público (t.me/canal/123) e se o vídeo abre no navegador."
+                } else {
+                    "Vídeo privado ou que exige login. Entre na sua conta pelo Navegador interno em Mais → Navegador."
+                }
             "in your country" in lower || "geo-restricted" in lower || "blocked it in your country" in lower ->
                 "Vídeo bloqueado ou restrito no seu país."
             "429" in lower || "too many requests" in lower ->

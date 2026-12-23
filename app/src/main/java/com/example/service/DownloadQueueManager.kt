@@ -127,6 +127,16 @@ class DownloadQueueManager @Inject constructor(
         downloadDao.deleteById(downloadId)
     }
 
+    suspend fun clearAllHistory(deleteFromGallery: Boolean) {
+        if (deleteFromGallery) {
+            val items = downloadDao.getHistoryDownloads()
+            items.forEach { entity ->
+                mediaStoreSaver.deleteMediaUri(entity.outputMediaUri)
+            }
+        }
+        downloadDao.clearHistory()
+    }
+
     suspend fun redownloadFromHistory(downloadId: Long) {
         val entity = downloadDao.getById(downloadId) ?: return
         val destMode = runCatching {

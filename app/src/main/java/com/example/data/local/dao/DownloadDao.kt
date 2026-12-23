@@ -82,6 +82,12 @@ interface DownloadDao {
 
     @Query("DELETE FROM downloads WHERE status = 'ERROR'")
     suspend fun clearErrors()
+
+    @Query("SELECT * FROM downloads WHERE status = 'COMPLETED'")
+    suspend fun getHistoryDownloads(): List<DownloadEntity>
+
+    @Query("DELETE FROM downloads WHERE status = 'COMPLETED'")
+    suspend fun clearHistory()
 }
 
 @Dao

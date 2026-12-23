@@ -365,4 +365,111 @@ class DirectStreamResolverTest {
         assertEquals(true, com.example.data.engine.YouTubeInnertubeFallback.isAcceptableFastResult(2, 360))
         assertEquals(true, com.example.data.engine.YouTubeInnertubeFallback.isAcceptableFastResult(3, 1080))
     }
+
+    @Test
+    fun `telegram public post ref accepts public channels and topics and rejects private links`() {
+        assertEquals(
+            com.example.data.engine.SocialDirectFallback.TelegramPostRef("meu_canal", "123"),
+            com.example.data.engine.SocialDirectFallback.parseTelegramPostRef("https://t.me/meu_canal/123?single"),
+        )
+        assertEquals(
+            com.example.data.engine.SocialDirectFallback.TelegramPostRef("meu_canal", "456"),
+            com.example.data.engine.SocialDirectFallback.parseTelegramPostRef("https://t.me/s/meu_canal/456"),
+        )
+        assertEquals(
+            com.example.data.engine.SocialDirectFallback.TelegramPostRef("grupo_publico", "45"),
+            com.example.data.engine.SocialDirectFallback.parseTelegramPostRef("https://t.me/grupo_publico/10/45"),
+        )
+        assertEquals(
+            null,
+            com.example.data.engine.SocialDirectFallback.parseTelegramPostRef("https://t.me/c/123456789/10"),
+        )
+        assertEquals(
+            null,
+            com.example.data.engine.SocialDirectFallback.parseTelegramPostRef("https://t.me/+abcdef12345"),
+        )
+        assertEquals(
+            null,
+            com.example.data.engine.SocialDirectFallback.parseTelegramPostRef("https://t.me/joinchat/abcdef"),
+        )
+    }
+
+    @Test
+    fun `telegram embed parser extracts telesco pe video url title owner thumb and duration`() {
+        val html = """
+            <div class="tgme_widget_message_owner_name"><a href="https://t.me/canal_demo">Canal Demo</a></div>
+            <div class="tgme_widget_message_video_thumb" style="background-image:url('https://cdn4.telesco.pe/file/thumb.jpg')"></div>
+            <span class="message_video_duration">1:25</span>
+            <video src="https://cdn4.telesco.pe/file/video123.mp4?token=abc&amp;v=1" playsinline></video>
+            <div class="tgme_widget_message_text">Video de teste &amp; demo</div>
+        """.trimIndent()
+
+        val fallback = com.example.data.engine.SocialDirectFallback()
+        val parsed = fallback.parseTelegramEmbedHtml(
+            requestedUrl = "https://t.me/canal_demo/77",
+            channel = "canal_demo",
+            postId = "77",
+            html = html,
+        )
+        assertNotNull(parsed)
+        val raw = parsed!!.toString()
+        val meta = com.example.domain.util.MetadataParser.parseJson("https://t.me/canal_demo/77", raw)
+        assertEquals("Video de teste & demo", meta.title)
+        assertEquals(85L, meta.durationSeconds)
+        val real = meta.formatOptions.filter { !it.isSpecialPreset }
+        assertEquals(1, real.size)
+
+        val plan = DirectStreamResolver.resolve(raw, real.first().formatSelector, isAudioOnly = false)
+        assertTrue(plan is DirectStreamPlan.Single)
+        assertEquals("https://cdn4.telesco.pe/file/video123.mp4?token=abc&v=1", (plan as DirectStreamPlan.Single).target.url)
+        assertEquals("https://t.me/", plan.target.headers["Referer"])
+    }
+
+    @Test
+    fun `tiktok tikwm response parser extracts hd sd and audio options without watermark`() {
+        val tikwmJson = """
+            {
+              "code": 0,
+              "data": {
+                "id": "7350000000",
+                "title": "Danca legal",
+                "duration": 22,
+                "hdplay": "https://cdn.tikwm.example/hd.mp4",
+                "hd_size": 8500000,
+                "play": "https://cdn.tikwm.example/sd.mp4",
+                "size": 3200000,
+                "music": "https://cdn.tikwm.example/audio.mp3",
+                "cover": "https://cdn.tikwm.example/cover.jpg",
+                "author": { "nickname": "Criador TT" }
+              }
+            }
+        """.trimIndent()
+
+        val fallback = com.example.data.engine.SocialDirectFallback()
+        val parsed = fallback.parseTikWmResponse("https://vt.tiktok.com/ZSNabc123/", tikwmJson)
+        assertNotNull(parsed)
+        val raw = parsed!!.toString()
+        val meta = com.example.domain.util.MetadataParser.parseJson("https://vt.tiktok.com/ZSNabc123/", raw)
+        assertEquals("Danca legal", meta.title)
+        assertEquals("Criador TT", meta.author)
+        val real = meta.formatOptions.filter { !it.isSpecialPreset }
+        assertEquals(2, real.size)
+        assertEquals("hd/best", real.first { it.id == "hd" }.formatSelector)
+        assertEquals(8_500_000L, real.first { it.id == "hd" }.estimatedBytes)
+        assertEquals("sd/best", real.first { it.id == "sd" }.formatSelector)
+
+        val audioPlan = DirectStreamResolver.resolve(raw, "bestaudio/best", isAudioOnly = true)
+        assertTrue(audioPlan is DirectStreamPlan.Single)
+        assertEquals("https://cdn.tikwm.example/audio.mp3", (audioPlan as DirectStreamPlan.Single).target.url)
+    }
+
+    @Test
+    fun `telegram login error message does not prompt in-app browser login`() {
+        val msg = com.example.domain.util.MetadataParser.classifyError(
+            "https://t.me/canal_demo/77",
+            "ERROR: This channel requires login",
+        )
+        assertTrue(msg.contains("t.me/canal/123"))
+        assertTrue(!msg.contains("Navegador interno"))
+    }
 }

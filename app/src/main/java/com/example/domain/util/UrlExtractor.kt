@@ -19,7 +19,7 @@ object UrlExtractor {
     private val trailingPunctuation = charArrayOf('.', ',', ';', ':', '!', '?', ')')
 
     internal val telegramPublicRegex = Regex(
-        pattern = """^/(?:s/)?[a-zA-Z0-9_]{3,}/\d+/?$""",
+        pattern = """^/(?:s/)?[a-zA-Z0-9_]{3,}(?:/\d+)?/\d+/?$""",
     )
 
     fun extractFromText(rawText: String): LinkExtractionResult {
@@ -97,7 +97,8 @@ object UrlExtractor {
         return when {
             host == "instagram.com" || host.endsWith(".instagram.com") || host == "instagr.am" ->
                 SupportedPlatform.INSTAGRAM
-            host == "tiktok.com" || host.endsWith(".tiktok.com") || host == "vm.tiktok.com" ->
+            host == "tiktok.com" || host.endsWith(".tiktok.com") ||
+                host == "vm.tiktok.com" || host == "vt.tiktok.com" ->
                 SupportedPlatform.TIKTOK
             host == "facebook.com" || host.endsWith(".facebook.com") ||
                 host == "fb.watch" || host == "fb.com" ->

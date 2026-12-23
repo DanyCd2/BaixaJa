@@ -272,6 +272,7 @@ class MainActivity : ComponentActivity() {
                                     navigateTab(navController, QueueRoute)
                                 },
                                 onDelete = vm::delete,
+                                onDeleteAll = vm::deleteAll,
                             )
                         }
 

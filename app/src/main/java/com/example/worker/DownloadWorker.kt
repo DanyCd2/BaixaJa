@@ -23,6 +23,7 @@ import com.example.data.engine.HttpExpiredException
 import com.example.data.engine.MetadataInfoCache
 import com.example.data.engine.RemoteServerClient
 import com.example.data.engine.RemoteUnreachableException
+import com.example.data.engine.SocialDirectFallback
 import com.example.data.engine.YouTubeInnertubeFallback
 import com.example.data.engine.YoutubeDlEngine
 import com.example.data.local.dao.DownloadDao
@@ -55,6 +56,7 @@ class DownloadWorker @AssistedInject constructor(
     private val remoteServerClient: RemoteServerClient,
     private val directStreamDownloader: DirectStreamDownloader,
     private val innertubeFallback: YouTubeInnertubeFallback,
+    private val socialDirectFallback: SocialDirectFallback,
     private val cookieStoreHelper: CookieStoreHelper,
     private val metadataInfoCache: MetadataInfoCache,
     private val mediaStoreSaver: MediaStoreSaver,
@@ -625,6 +627,24 @@ class DownloadWorker @AssistedInject constructor(
                         metadataInfoCache.put(url = entity.url, rawJson = rawJson, extractorArgs = null)
                     }
                     return fastRes
+                }
+            } else if (socialDirectFallback.isPublicTelegramPostUrl(entity.url)) {
+                val tgRes = socialDirectFallback.fetchTelegramMetadataAndRawJson(entity.url)
+                    .map { it.second }
+                if (tgRes.isSuccess) {
+                    tgRes.onSuccess { rawJson ->
+                        metadataInfoCache.put(url = entity.url, rawJson = rawJson, extractorArgs = null)
+                    }
+                    return tgRes
+                }
+            } else if (socialDirectFallback.isTikTokUrl(entity.url)) {
+                val ttRes = socialDirectFallback.fetchTikTokMetadataAndRawJson(entity.url)
+                    .map { it.second }
+                if (ttRes.isSuccess) {
+                    ttRes.onSuccess { rawJson ->
+                        metadataInfoCache.put(url = entity.url, rawJson = rawJson, extractorArgs = null)
+                    }
+                    return ttRes
                 }
             }
             val res = remoteServerClient.analyze(

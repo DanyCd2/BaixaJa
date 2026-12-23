@@ -6,6 +6,7 @@ import com.example.data.engine.FormatSizeProber
 import com.example.data.engine.MetadataInfoCache
 import com.example.data.engine.RemoteServerClient
 import com.example.data.engine.RemoteUnreachableException
+import com.example.data.engine.SocialDirectFallback
 import com.example.data.engine.YouTubeInnertubeFallback
 import com.example.data.engine.YoutubeDlEngine
 import com.example.data.local.dao.AnalyzedVideoDao
@@ -97,6 +98,7 @@ class MetadataAnalysisManager @Inject constructor(
     private val metadataInfoCache: MetadataInfoCache,
     private val formatSizeProber: FormatSizeProber,
     private val innertubeFallback: YouTubeInnertubeFallback,
+    private val socialDirectFallback: SocialDirectFallback,
     private val preferencesRepository: UserPreferencesRepository,
     private val cookieStoreHelper: CookieStoreHelper,
     private val networkMonitor: NetworkMonitor,
@@ -261,34 +263,61 @@ class MetadataAnalysisManager @Inject constructor(
                         null
                     }
                     val isDedicatedPlaylist = youtubeDlEngine.isDedicatedPlaylistUrl(url)
-                    // Option 1: Try fast cookieless Innertube HTTP first for single YouTube videos
-                    // (1–3s, zero Python/Deno startup, URLs already bound to the phone's IP to avoid 403).
-                    // Strictly rejects <= 360p single-resolution results and falls back to Render/yt-dlp.
-                    val fastInnertubeResult: Result<VideoMetadata>? = if (
-                        isYouTube && !isDedicatedPlaylist && networkMonitor.isConnected()
-                    ) {
-                        innertubeFallback.fetchMetadataAndRawJson(url = url, fastMode = true)
-                            .mapCatching { (metadata, rawJson) ->
-                                if (metadata.isDrmProtected) {
-                                    throw IllegalStateException("Este vídeo possui proteção DRM e não pode ser baixado.")
+                    val isPublicTelegram = socialDirectFallback.isPublicTelegramPostUrl(url)
+                    val isTikTok = socialDirectFallback.isTikTokUrl(url)
+                    // Fast direct paths:
+                    // - Single YouTube videos: cookieless Innertube (1–3s, phone IP, strict HD guard).
+                    // - Public Telegram posts: direct ?embed=1 / /s/ HTML (zero login, direct telesco.pe MP4).
+                    // - TikTok videos: TikWM public API + rehydration HTML (no watermark HD + MP3).
+                    val fastDirectResult: Result<VideoMetadata>? = when {
+                        !networkMonitor.isConnected() -> null
+                        isYouTube && !isDedicatedPlaylist -> {
+                            innertubeFallback.fetchMetadataAndRawJson(url = url, fastMode = true)
+                                .mapCatching { (metadata, rawJson) ->
+                                    if (metadata.isDrmProtected) {
+                                        throw IllegalStateException("Este vídeo possui proteção DRM e não pode ser baixado.")
+                                    }
+                                    metadataInfoCache.put(
+                                        url = url,
+                                        rawJson = rawJson,
+                                        extractorArgs = null,
+                                    )
+                                    metadata
                                 }
-                                metadataInfoCache.put(
-                                    url = url,
-                                    rawJson = rawJson,
-                                    extractorArgs = null,
-                                )
-                                metadata
-                            }
-                    } else {
-                        null
+                        }
+                        isPublicTelegram -> {
+                            socialDirectFallback.fetchTelegramMetadataAndRawJson(url)
+                                .map { (metadata, rawJson) ->
+                                    metadataInfoCache.put(
+                                        url = url,
+                                        rawJson = rawJson,
+                                        extractorArgs = null,
+                                    )
+                                    metadata
+                                }
+                        }
+                        isTikTok -> {
+                            socialDirectFallback.fetchTikTokMetadataAndRawJson(url)
+                                .map { (metadata, rawJson) ->
+                                    metadataInfoCache.put(
+                                        url = url,
+                                        rawJson = rawJson,
+                                        extractorArgs = null,
+                                    )
+                                    metadata
+                                }
+                        }
+                        else -> null
                     }
                     currentCoroutineContext().ensureActive()
-                    val fastErrMsg = fastInnertubeResult?.exceptionOrNull()?.message.orEmpty().lowercase()
-                    val fastConfirmedDrm = "drm" in fastErrMsg || "widevine" in fastErrMsg || "fairplay" in fastErrMsg
+                    val fastErrMsg = fastDirectResult?.exceptionOrNull()?.message.orEmpty().lowercase()
+                    val fastConfirmedDrm = isYouTube && (
+                        "drm" in fastErrMsg || "widevine" in fastErrMsg || "fairplay" in fastErrMsg
+                        )
                     val result: Result<VideoMetadata> = if (
-                        fastInnertubeResult != null && (fastInnertubeResult.isSuccess || fastConfirmedDrm)
+                        fastDirectResult != null && (fastDirectResult.isSuccess || fastConfirmedDrm)
                     ) {
-                        fastInnertubeResult
+                        fastDirectResult
                     } else if (remoteBaseUrl != null) {
                         val cookiesText = cookieStoreHelper.getCookiesFilePathOrNull()?.let { path ->
                             runCatching { java.io.File(path).readText(Charsets.UTF_8) }.getOrNull()
@@ -321,16 +350,25 @@ class MetadataAnalysisManager @Inject constructor(
                             val localFallback = youtubeDlEngine.fetchMetadata(url = url, processId = processId)
                             if (localFallback.isSuccess) {
                                 localFallback
+                            } else if (isPublicTelegram && fastDirectResult?.exceptionOrNull() != null) {
+                                fastDirectResult
                             } else if (remoteErr is RemoteUnreachableException) {
                                 localFallback
                             } else {
                                 remoteRes
                             }
+                        } else if (remoteRes.isFailure && isPublicTelegram && fastDirectResult?.exceptionOrNull() != null) {
+                            fastDirectResult
                         } else {
                             remoteRes
                         }
                     } else {
-                        youtubeDlEngine.fetchMetadata(url = url, processId = processId)
+                        val localRes = youtubeDlEngine.fetchMetadata(url = url, processId = processId)
+                        if (localRes.isFailure && isPublicTelegram && fastDirectResult?.exceptionOrNull() != null) {
+                            fastDirectResult
+                        } else {
+                            localRes
+                        }
                     }
                     if (isYouTube) {
                         lastYouTubeRequestMs = System.currentTimeMillis()

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -44,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,10 +60,12 @@ fun HistoryScreen(
     onPlayInternal: (String, String) -> Unit,
     onRedownload: (Long) -> Unit,
     onDelete: (Long, Boolean) -> Unit,
+    onDeleteAll: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var pendingDelete by remember { mutableStateOf<DownloadEntity?>(null) }
+    var showDeleteAllDialog by remember { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -74,11 +78,42 @@ fun HistoryScreen(
         ) {
             item {
                 Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = stringResource(R.string.history_title),
-                    style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.history_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (items.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showDeleteAllDialog = true },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("history_delete_all_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.size(4.dp))
+                            Text(
+                                text = stringResource(R.string.history_delete_all),
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
             }
 
             if (items.isEmpty()) {
@@ -171,6 +206,46 @@ fun HistoryScreen(
                     },
                 ) {
                     Text("Só do histórico")
+                }
+            },
+        )
+    }
+
+    if (showDeleteAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllDialog = false },
+            title = { Text(stringResource(R.string.history_delete_all_title)) },
+            text = { Text(stringResource(R.string.history_delete_all_body, items.size)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteAll(true)
+                        showDeleteAllDialog = false
+                    },
+                    modifier = Modifier.testTag("history_delete_all_with_files"),
+                ) {
+                    Text(
+                        stringResource(R.string.history_delete_all_with_files),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = { showDeleteAllDialog = false },
+                    ) {
+                        Text(stringResource(R.string.btn_cancel))
+                    }
+                    TextButton(
+                        onClick = {
+                            onDeleteAll(false)
+                            showDeleteAllDialog = false
+                        },
+                        modifier = Modifier.testTag("history_delete_all_only_list"),
+                    ) {
+                        Text(stringResource(R.string.history_delete_all_only_list))
+                    }
                 }
             },
         )

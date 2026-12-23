@@ -32,4 +32,8 @@ class HistoryViewModel @Inject constructor(
     fun delete(id: Long, deleteFromGallery: Boolean) {
         viewModelScope.launch { queueManager.deleteHistoryItem(id, deleteFromGallery) }
     }
+
+    fun deleteAll(deleteFromGallery: Boolean) {
+        viewModelScope.launch { queueManager.clearAllHistory(deleteFromGallery) }
+    }
 }

@@ -105,13 +105,18 @@
     <string name="history_play">Reproduzir</string>
     <string name="history_redownload">Rebaixar</string>
     <string name="history_open_external">Abrir fora</string>
+    <string name="history_delete_all">Apagar tudo</string>
+    <string name="history_delete_all_title">Apagar todo o histórico?</string>
+    <string name="history_delete_all_body">Remover os %1$d itens concluídos só da lista ou apagar também os arquivos da galeria?</string>
+    <string name="history_delete_all_only_list">Só lista</string>
+    <string name="history_delete_all_with_files">Com arquivos</string>
 
     <!-- Extras & Settings -->
     <string name="settings_title">Mais &amp; Ajustes</string>
     <string name="extras_whatsapp_title">Status do WhatsApp</string>
     <string name="extras_whatsapp_desc">Ler pasta de status e salvar vídeos na galeria</string>
     <string name="extras_browser_title">Navegador interno (Cookies)</string>
-    <string name="extras_browser_desc">Entrar no Facebook/Instagram para vídeos com login</string>
+    <string name="extras_browser_desc">Entrar no Facebook/Instagram/TikTok para vídeos com login</string>
     <string name="data_usage_title">Consumo de dados</string>
     <string name="data_usage_today">Hoje</string>
     <string name="data_usage_week">7 dias</string>

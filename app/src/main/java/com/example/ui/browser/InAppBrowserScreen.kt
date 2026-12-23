@@ -117,6 +117,7 @@ fun InAppBrowserScreen(
             "YouTube" to "https://m.youtube.com",
             "Facebook" to "https://m.facebook.com",
             "Instagram" to "https://www.instagram.com",
+            "TikTok" to "https://www.tiktok.com",
             "X" to "https://x.com",
             "Reddit" to "https://www.reddit.com",
         )
@@ -550,6 +551,7 @@ fun InAppBrowserScreen(
                                                 lower.contains("google.com") ||
                                                 lower.contains("instagram.com") ||
                                                 lower.contains("facebook.com") ||
+                                                lower.contains("tiktok.com") ||
                                                 lower.contains("x.com") ||
                                                 lower.contains("twitter.com") ||
                                                 lower.contains("reddit.com")
