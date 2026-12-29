@@ -17,10 +17,10 @@ android {
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
-    applicationId = "com.baixaja.app"
+    applicationId = "com.baixaja"
     minSdk = 26
     targetSdk = 34
-    versionCode = 4
+    versionCode = 1
     versionName = "1.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
