@@ -565,5 +565,32 @@ class DirectStreamDownloader @Inject constructor() {
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
         private const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+
+        fun isTransientNetworkError(err: Throwable?): Boolean {
+            if (err == null) return false
+            if (err is java.net.SocketTimeoutException ||
+                err is java.net.UnknownHostException ||
+                err is java.net.ConnectException ||
+                err is java.net.SocketException ||
+                err is javax.net.ssl.SSLException ||
+                err is java.io.EOFException ||
+                err is java.io.InterruptedIOException
+            ) {
+                return true
+            }
+            val msg = err.localizedMessage.orEmpty().lowercase()
+            return "network" in msg ||
+                "timed out" in msg ||
+                "timeout" in msg ||
+                "unable to resolve" in msg ||
+                "no address associated" in msg ||
+                "connection reset" in msg ||
+                "connection abort" in msg ||
+                "broken pipe" in msg ||
+                "unexpected end of stream" in msg ||
+                "software caused" in msg ||
+                "unreachable" in msg ||
+                "eof" in msg
+        }
     }
 }

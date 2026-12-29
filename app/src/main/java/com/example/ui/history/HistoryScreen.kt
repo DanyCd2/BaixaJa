@@ -67,7 +67,9 @@ fun HistoryScreen(
 ) {
     val context = LocalContext.current
     var pendingDelete by remember { mutableStateOf<DownloadEntity?>(null) }
+    var confirmDeleteFileItem by remember { mutableStateOf<DownloadEntity?>(null) }
     var showDeleteAllDialog by remember { mutableStateOf(false) }
+    var confirmDeleteAllFiles by remember { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -189,15 +191,16 @@ fun HistoryScreen(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Apagar do histórico") },
-            text = { Text("Deseja apagar também o arquivo da galeria?") },
+            text = { Text("Deseja remover só da lista ou apagar também o arquivo do aparelho?") },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onDelete(target.id, true)
+                        confirmDeleteFileItem = target
                         pendingDelete = null
                     },
+                    modifier = Modifier.testTag("history_delete_item_with_file"),
                 ) {
-                    Text("Apagar tudo", color = MaterialTheme.colorScheme.error)
+                    Text("Apagar arquivo", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
@@ -206,8 +209,35 @@ fun HistoryScreen(
                         onDelete(target.id, false)
                         pendingDelete = null
                     },
+                    modifier = Modifier.testTag("history_delete_item_only_list"),
                 ) {
                     Text("Só do histórico")
+                }
+            },
+        )
+    }
+
+    confirmDeleteFileItem?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteFileItem = null },
+            title = { Text("Confirmar exclusão do arquivo") },
+            text = {
+                Text("Isto vai apagar definitivamente \"${target.title}\" do teu aparelho. Não dá para desfazer.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDelete(target.id, true)
+                        confirmDeleteFileItem = null
+                    },
+                    modifier = Modifier.testTag("history_confirm_delete_item_file"),
+                ) {
+                    Text("Confirmar e apagar", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteFileItem = null }) {
+                    Text(stringResource(R.string.btn_cancel))
                 }
             },
         )
@@ -221,8 +251,8 @@ fun HistoryScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onDeleteAll(true)
                         showDeleteAllDialog = false
+                        confirmDeleteAllFiles = true
                     },
                     modifier = Modifier.testTag("history_delete_all_with_files"),
                 ) {
@@ -248,6 +278,32 @@ fun HistoryScreen(
                     ) {
                         Text(stringResource(R.string.history_delete_all_only_list))
                     }
+                }
+            },
+        )
+    }
+
+    if (confirmDeleteAllFiles) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteAllFiles = false },
+            title = { Text("Confirmar exclusão dos arquivos") },
+            text = {
+                Text("Isto vai apagar definitivamente os arquivos de ${items.size} itens do teu aparelho. Não dá para desfazer.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteAll(true)
+                        confirmDeleteAllFiles = false
+                    },
+                    modifier = Modifier.testTag("history_confirm_delete_all_files"),
+                ) {
+                    Text("Apagar arquivos", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteAllFiles = false }) {
+                    Text(stringResource(R.string.btn_cancel))
                 }
             },
         )

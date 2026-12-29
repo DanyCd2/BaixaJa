@@ -99,22 +99,10 @@ class SocialDirectFallback @Inject constructor() {
             runCatching {
                 val resolvedUrl = url.trim()
                 val tikwmJson = fetchTikWmJson(resolvedUrl)
-                if (tikwmJson != null) {
-                    val rawJson = tikwmJson.toString()
-                    val metadata = MetadataParser.parseJson(resolvedUrl, rawJson)
-                    if (metadata.formatOptions.any { !it.isSpecialPreset }) {
-                        return@runCatching metadata to rawJson
-                    }
-                }
-
-                val webCookie = runCatching {
-                    android.webkit.CookieManager.getInstance().getCookie("https://www.tiktok.com")
-                }.getOrNull()?.takeIf { it.isNotBlank() }
 
                 val pageHtml = httpGetText(
                     url = resolvedUrl,
                     referer = "https://www.tiktok.com/",
-                    cookieHeader = webCookie,
                     connectTimeoutMs = CONNECT_TIMEOUT_MS,
                     readTimeoutMs = READ_TIMEOUT_MS,
                 ).orEmpty()
@@ -123,6 +111,18 @@ class SocialDirectFallback @Inject constructor() {
                     parseTikTokRehydrationHtml(resolvedUrl, pageHtml)
                 } else {
                     null
+                }
+
+                if (tikwmJson != null && rehydrationJson != null) {
+                    mergeSmallerRehydrationVariants(tikwmJson, rehydrationJson)
+                }
+
+                if (tikwmJson != null) {
+                    val rawJson = tikwmJson.toString()
+                    val metadata = MetadataParser.parseJson(resolvedUrl, rawJson)
+                    if (metadata.formatOptions.any { !it.isSpecialPreset }) {
+                        return@runCatching metadata to rawJson
+                    }
                 }
                 if (rehydrationJson != null) {
                     val rawJson = rehydrationJson.toString()
@@ -135,6 +135,38 @@ class SocialDirectFallback @Inject constructor() {
                 error("Não foi possível extrair este vídeo do TikTok. Verifique se o vídeo é público.")
             }
         }
+
+    private fun mergeSmallerRehydrationVariants(tikwmJson: JSONObject, rehydrationJson: JSONObject) {
+        val targetFormats = tikwmJson.optJSONArray("formats") ?: return
+        val sourceFormats = rehydrationJson.optJSONArray("formats") ?: return
+
+        var smallestVideoBytes = Long.MAX_VALUE
+        val existingSizes = mutableSetOf<Long>()
+        for (i in 0 until targetFormats.length()) {
+            val f = targetFormats.optJSONObject(i) ?: continue
+            if (f.optString("vcodec", "none") == "none") continue
+            val size = f.optLong("filesize", 0L)
+            if (size > 0L) {
+                existingSizes.add(size)
+                if (size < smallestVideoBytes) smallestVideoBytes = size
+            }
+        }
+
+        for (i in 0 until sourceFormats.length()) {
+            val src = sourceFormats.optJSONObject(i) ?: continue
+            val size = src.optLong("filesize", 0L)
+            if (size <= 0L) continue
+            val isDuplicateSize = existingSizes.any { existing ->
+                kotlin.math.abs(existing - size) <= (existing * 0.05).toLong().coerceAtLeast(100_000L)
+            }
+            val isClearlySmaller = smallestVideoBytes == Long.MAX_VALUE || size < (smallestVideoBytes * 0.85).toLong()
+            if (!isDuplicateSize && isClearlySmaller) {
+                targetFormats.put(src)
+                existingSizes.add(size)
+                if (size < smallestVideoBytes) smallestVideoBytes = size
+            }
+        }
+    }
 
     private fun fetchTikWmJson(videoUrl: String): JSONObject? {
         return runCatching {
@@ -321,17 +353,33 @@ class SocialDirectFallback @Inject constructor() {
                     ?: continue
                 val width = pAddr.optInt("Width", 0)
                 val height = pAddr.optInt("Height", 0)
+                val shortSide = if (width > 0 && height > 0) minOf(width, height) else height
                 val dataSize = pAddr.optLong("DataSize", 0L)
                 val gear = br.optString("GearName", "tt_$i").ifBlank { "tt_$i" }
+                val gearLower = gear.lowercase()
+                val gearHeight = Regex("""_(\d{3,4})_""").find(gearLower)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?.takeIf { it in 144..2160 }
+                    ?: video.optString("ratio", "").removeSuffix("p").toIntOrNull()?.takeIf { it in 144..2160 }
+                    ?: shortSide
+                val label = when {
+                    gearHeight > 0 && ("lowest" in gearLower || "lower" in gearLower || "adapt" in gearLower) ->
+                        "${gearHeight}p Econômica"
+                    gearHeight > 0 && "normal" in gearLower ->
+                        "${gearHeight}p Normal"
+                    gearHeight > 0 -> "${gearHeight}p"
+                    "lowest" in gearLower -> "Econômica"
+                    else -> "Padrão"
+                }
                 formats.put(
                     JSONObject().apply {
                         put("format_id", gear)
+                        put("format_note", label)
                         put("ext", "mp4")
                         put("protocol", "https")
                         put("vcodec", "h264")
                         put("acodec", "aac")
                         if (width > 0) put("width", width)
-                        if (height > 0) put("height", height)
+                        if (shortSide > 0) put("height", shortSide)
                         if (dataSize > 0L) put("filesize", dataSize)
                         put("url", candidateUrl)
                         put("http_headers", headersObj)

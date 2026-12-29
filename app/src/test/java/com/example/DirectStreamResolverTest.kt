@@ -520,4 +520,73 @@ class DirectStreamResolverTest {
         assertTrue(msg.contains("2:02:41"))
         assertTrue(msg.contains("MTProto"))
     }
+
+    @Test
+    fun `tiktok rehydration preserves both normal and lower-data variants at same resolution`() {
+        val html = """
+            <html><head></head><body>
+            <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">
+            {
+              "__DEFAULT_SCOPE__": {
+                "webapp.video-detail": {
+                  "itemInfo": {
+                    "itemStruct": {
+                      "id": "7661183611416218887",
+                      "desc": "Mini Drama",
+                      "author": {"nickname": "doramas.dk"},
+                      "video": {
+                        "duration": 565,
+                        "width": 576,
+                        "height": 1024,
+                        "playAddr": "https://cdn.example.com/normal.mp4",
+                        "bitrateInfo": [
+                          {
+                            "GearName": "normal_540_0",
+                            "PlayAddr": {
+                              "Width": 576,
+                              "Height": 1024,
+                              "DataSize": 73092093,
+                              "UrlList": ["https://cdn.example.com/normal.mp4"]
+                            }
+                          },
+                          {
+                            "GearName": "lowest_540_0",
+                            "PlayAddr": {
+                              "Width": 576,
+                              "Height": 1024,
+                              "DataSize": 31593359,
+                              "UrlList": ["https://cdn.example.com/lowest.mp4"]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            </script>
+            </body></html>
+        """.trimIndent()
+
+        val fallback = com.example.data.engine.SocialDirectFallback()
+        val parsed = fallback.parseTikTokRehydrationHtml("https://www.tiktok.com/@doramas.dk/video/7661183611416218887", html)
+        assertNotNull(parsed)
+        val meta = com.example.domain.util.MetadataParser.parseJson(
+            "https://www.tiktok.com/@doramas.dk/video/7661183611416218887",
+            parsed!!.toString(),
+        )
+        val real = meta.formatOptions.filter { !it.isSpecialPreset }
+        assertEquals(2, real.size)
+        assertTrue(real.any { it.id == "normal_540_0" && it.resolutionLabel == "540p Normal" })
+        assertTrue(real.any { it.id == "lowest_540_0" && it.resolutionLabel == "540p Econômica" })
+    }
+
+    @Test
+    fun `transient network detector classifies dropped connections for auto-pause`() {
+        assertTrue(com.example.data.engine.DirectStreamDownloader.isTransientNetworkError(java.net.SocketTimeoutException("timeout")))
+        assertTrue(com.example.data.engine.DirectStreamDownloader.isTransientNetworkError(java.net.UnknownHostException("host")))
+        assertTrue(com.example.data.engine.DirectStreamDownloader.isTransientNetworkError(java.io.IOException("Connection reset by peer")))
+        assertTrue(!com.example.data.engine.DirectStreamDownloader.isTransientNetworkError(IllegalStateException("Este vídeo possui proteção DRM")))
+    }
 }

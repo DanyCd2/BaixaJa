@@ -320,6 +320,7 @@ class DownloadWorker @AssistedInject constructor(
                 val rawMsg = err.localizedMessage.orEmpty()
                 val isNetworkIssue = err !is RemoteUnreachableException && (
                     !networkMonitor.isConnected() ||
+                        com.example.data.engine.DirectStreamDownloader.isTransientNetworkError(err) ||
                         rawMsg.contains("network", true) ||
                         rawMsg.contains("timed out", true) ||
                         rawMsg.contains("unable to resolve", true) ||
@@ -327,14 +328,31 @@ class DownloadWorker @AssistedInject constructor(
                     )
 
                 if (isNetworkIssue) {
-                    diagnosticLogger.log("DOWNLOAD", "Queda de rede (#$downloadId), aguardando retorno: $rawMsg")
+                    diagnosticLogger.log("DOWNLOAD_AVISO", "Pausado por rede instável (#$downloadId): $rawMsg")
+                    val snap = lastDbProgress
+                    if (snap != null) {
+                        val est = when {
+                            snap.downloadedBytes >= 0L -> snap.downloadedBytes
+                            entity.estimatedBytes > 0L ->
+                                ((snap.percent / 100f) * entity.estimatedBytes).roundToLong()
+                            else -> current.downloadedBytes
+                        }
+                        downloadDao.updateProgress(
+                            id = downloadId,
+                            progress = maxOf(snap.percent, current.progressPercent),
+                            downloadedBytes = maxOf(est, current.downloadedBytes),
+                            speedText = "",
+                            etaSeconds = -1L,
+                            status = DownloadStatus.PAUSED.name,
+                        )
+                    }
                     downloadDao.updateStatus(
                         downloadId,
-                        DownloadStatus.QUEUED.name,
-                        "Aguardando internet para retomar automaticamente.",
+                        DownloadStatus.PAUSED.name,
+                        "Pausado: rede instável ou sem internet. Toque em retomar para continuar.",
                     )
                     showPausedNotification(notifId, downloadId, entity.title)
-                    Result.retry()
+                    Result.success()
                 } else {
                     diagnosticLogger.log("DOWNLOAD_ERRO", "#$downloadId (${entity.url}) -> $rawMsg")
                     val humanMsg = if (err is RemoteUnreachableException) {
@@ -843,7 +861,7 @@ class DownloadWorker @AssistedInject constructor(
             if (isStopped || err is kotlinx.coroutines.CancellationException) {
                 return directRes
             }
-            if (!networkMonitor.isConnected()) {
+            if (!networkMonitor.isConnected() || com.example.data.engine.DirectStreamDownloader.isTransientNetworkError(err)) {
                 return directRes
             }
             if (err is HttpExpiredException && !refreshedOnce) {
@@ -856,7 +874,9 @@ class DownloadWorker @AssistedInject constructor(
             // Stream may be IP-locked to the server (common on YouTube 403), HLS/DASH, or require yt-dlp.
             clearDirectTempFiles(outputDir, entity.id)
             val localRes = runLocalFallback(processId, entity, outputDir, isYouTube, concurrentFragments, onProgress)
-            if (localRes.isSuccess || isStopped || !networkMonitor.isConnected()) {
+            if (localRes.isSuccess || isStopped || !networkMonitor.isConnected() ||
+                com.example.data.engine.DirectStreamDownloader.isTransientNetworkError(localRes.exceptionOrNull())
+            ) {
                 return localRes
             }
             val localErr = localRes.exceptionOrNull()

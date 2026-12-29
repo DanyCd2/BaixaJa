@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,6 +56,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -224,19 +226,43 @@ fun InAppBrowserScreen(
                 },
                 actions = {
                     if (savedCookiesCount > 0) {
+                        var showClearCookiesConfirm by remember { mutableStateOf(false) }
                         IconButton(
-                            onClick = {
-                                scope.launch {
-                                    cookieStoreHelper.clearCookies()
-                                    savedCookiesCount = 0
-                                    snackbarHostState.showSnackbar("Cookies removidos.")
-                                }
-                            },
+                            onClick = { showClearCookiesConfirm = true },
                             modifier = Modifier.testTag("browser_clear_cookies_button"),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.DeleteOutline,
                                 contentDescription = "Limpar cookies",
+                            )
+                        }
+                        if (showClearCookiesConfirm) {
+                            AlertDialog(
+                                onDismissRequest = { showClearCookiesConfirm = false },
+                                title = { Text("Apagar cookies e logins?") },
+                                text = {
+                                    Text("Isto vai encerrar a sessão das contas guardadas no navegador interno.")
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        onClick = {
+                                            showClearCookiesConfirm = false
+                                            scope.launch {
+                                                cookieStoreHelper.clearCookies()
+                                                savedCookiesCount = 0
+                                                snackbarHostState.showSnackbar("Cookies removidos.")
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("browser_confirm_clear_cookies_button"),
+                                    ) {
+                                        Text("Apagar", color = MaterialTheme.colorScheme.error)
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showClearCookiesConfirm = false }) {
+                                        Text(stringResource(R.string.btn_cancel))
+                                    }
+                                },
                             )
                         }
                     }

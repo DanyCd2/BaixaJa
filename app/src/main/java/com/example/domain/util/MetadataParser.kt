@@ -249,7 +249,11 @@ object MetadataParser {
                 namedBadge == "SD" -> 360
                 else -> 0
             }
+            val hasDistinctVariantNote = formatNote.contains("econ", ignoreCase = true) ||
+                formatNote.contains("normal", ignoreCase = true) ||
+                formatNote.contains("marca", ignoreCase = true)
             val customLabel = when {
+                inferredHeight > 0 && hasDistinctVariantNote && formatNote.length <= 24 -> formatNote
                 inferredHeight > 0 -> null
                 namedBadge != null -> formatNote.takeIf { it.isNotBlank() && it.length <= 24 } ?: namedBadge
                 looksLikeVideo -> formatNote.ifBlank { formatId.uppercase() }

@@ -91,6 +91,7 @@ fun AnalysesScreen(
     var selectedFilter by remember { mutableStateOf(AnalysesFilter.ALL) }
     var showAddDialog by remember { mutableStateOf(false) }
     var newUrlInput by remember { mutableStateOf("") }
+    var pendingRemoveTask by remember { mutableStateOf<AnalysisTask?>(null) }
 
     val activeCount = analyses.count { it.isActive }
     val readyCount = analyses.count { it.status is AnalysisStatus.Ready }
@@ -254,7 +255,13 @@ fun AnalysesScreen(
                             onOpen = { onOpenTask(task) },
                             onPause = { onPauseTask(task.id) },
                             onRetry = { onRetryTask(task.id) },
-                            onRemove = { onRemoveTask(task.id) },
+                            onRemove = {
+                                if (task.status is AnalysisStatus.Ready) {
+                                    pendingRemoveTask = task
+                                } else {
+                                    onRemoveTask(task.id)
+                                }
+                            },
                         )
                     }
                     item { Spacer(modifier = Modifier.height(84.dp)) }
@@ -296,6 +303,32 @@ fun AnalysesScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAddDialog = false }) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            },
+        )
+    }
+
+    pendingRemoveTask?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveTask = null },
+            title = { Text("Remover análise concluída?") },
+            text = {
+                Text("A análise de \"${target.displayTitle}\" já está pronta. Queres mesmo remover?")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRemoveTask(target.id)
+                        pendingRemoveTask = null
+                    },
+                    modifier = Modifier.testTag("analyses_confirm_remove_button"),
+                ) {
+                    Text("Remover", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveTask = null }) {
                     Text(stringResource(R.string.btn_cancel))
                 }
             },
