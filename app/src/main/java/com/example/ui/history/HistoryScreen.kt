@@ -45,11 +45,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.local.entity.DownloadEntity
 import com.example.domain.util.Formatters
@@ -287,8 +289,19 @@ private fun HistoryItemCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (item.thumbnailUrl.isNotBlank()) {
+                        val context = LocalContext.current
+                        val density = LocalDensity.current
+                        val thumbRequest = remember(item.thumbnailUrl, density) {
+                            val w = with(density) { 80.dp.roundToPx() }
+                            val h = with(density) { 54.dp.roundToPx() }
+                            ImageRequest.Builder(context)
+                                .data(item.thumbnailUrl)
+                                .size(w, h)
+                                .crossfade(false)
+                                .build()
+                        }
                         AsyncImage(
-                            model = item.thumbnailUrl,
+                            model = thumbRequest,
                             contentDescription = item.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),

@@ -124,7 +124,7 @@ class DownloadWorker @AssistedInject constructor(
         val progressHandler: (com.example.data.engine.DownloadProgressSnapshot) -> Unit = { snapshot ->
             val now = System.currentTimeMillis()
             lastDbProgress = snapshot
-            if (now - lastDbUpdate >= 450L || snapshot.percent >= 99.9f) {
+            if (now - lastDbUpdate >= 900L || snapshot.percent >= 99.9f) {
                 lastDbUpdate = now
                 val estBytes = when {
                     snapshot.downloadedBytes >= 0L -> snapshot.downloadedBytes

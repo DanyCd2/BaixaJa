@@ -52,10 +52,24 @@ class BaixaJaApplication : Application(), Configuration.Provider {
                     remoteServerClient.checkHealth(remoteBaseUrl, prefs.remoteServerApiKey)
                 }
             }
-            delay(600L)
+            // Wait for first frame and initial interaction before unpacking Python/yt-dlp/FFmpeg.
+            delay(1_800L)
             youtubeDlEngine.initialize(autoUpdate = false)
-            delay(2_500L)
-            youtubeDlEngine.updateYoutubeDl()
+
+            val isRemoteOnly = remoteConfigured &&
+                prefs.remoteServerConnected &&
+                prefs.remoteServerMode != com.example.domain.model.RemoteServerMode.HYBRID
+            if (!isRemoteOnly) {
+                val enginePrefs = getSharedPreferences("baixaja_engine_meta", MODE_PRIVATE)
+                val lastCheckMs = enginePrefs.getLong("last_ytdlp_auto_update_ms", 0L)
+                val nowMs = System.currentTimeMillis()
+                val updateIntervalMs = 24L * 60L * 60L * 1000L
+                if (nowMs - lastCheckMs >= updateIntervalMs) {
+                    delay(4_000L)
+                    enginePrefs.edit().putLong("last_ytdlp_auto_update_ms", nowMs).apply()
+                    youtubeDlEngine.updateYoutubeDl()
+                }
+            }
         }
     }
 

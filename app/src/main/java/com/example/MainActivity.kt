@@ -109,9 +109,6 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val themeMode by pasteLinkViewModel.themeMode.collectAsStateWithLifecycle()
-            val pasteUiState by pasteLinkViewModel.uiState.collectAsStateWithLifecycle()
-            val queueCount by pasteLinkViewModel.activeQueueCount.collectAsStateWithLifecycle()
-            val backgroundAnalyses by pasteLinkViewModel.backgroundAnalyses.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
 
             val notificationPermLauncher = rememberLauncherForActivityResult(
@@ -182,6 +179,7 @@ class MainActivity : ComponentActivity() {
                                     selected = queueSel,
                                     onClick = { navigateTab(navController, QueueRoute) },
                                     icon = {
+                                        val queueCount by pasteLinkViewModel.activeQueueCount.collectAsStateWithLifecycle()
                                         BadgedBox(
                                             badge = { if (queueCount > 0) Badge { Text("$queueCount") } },
                                         ) {
@@ -222,6 +220,8 @@ class MainActivity : ComponentActivity() {
                             .consumeWindowInsets(innerPadding),
                     ) {
                         composable<HomeRoute> {
+                            val pasteUiState by pasteLinkViewModel.uiState.collectAsStateWithLifecycle()
+                            val backgroundAnalyses by pasteLinkViewModel.backgroundAnalyses.collectAsStateWithLifecycle()
                             PasteLinkScreen(
                                 uiState = pasteUiState,
                                 themeMode = themeMode,
