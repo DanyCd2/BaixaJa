@@ -16,6 +16,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -158,6 +160,29 @@ jobs:
           name: ${{ env.ARTIFACT_NAME }}
           path: ${{ env.APK_GLOB }}
           if-no-files-found: error
+
+      - name: Update single GitHub Release (latest)
+        if: env.BUILD_MODE == 'release' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          APK_SRC="$(ls ${APK_GLOB} | head -n 1)"
+          RELEASE_APK="BaixaJa-release.apk"
+          cp "$APK_SRC" "$RELEASE_APK"
+          RELEASE_TAG="latest"
+          RELEASE_TITLE="BaixaJá 1.2"
+          UPDATED_AT="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          RELEASE_NOTES="APK Release (arm64-v8a) atualizado automaticamente em ${UPDATED_AT} (commit ${GITHUB_SHA::7})."
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$RELEASE_APK" --clobber
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE" --notes "$RELEASE_NOTES" --latest
+          else
+            gh release create "$RELEASE_TAG" "$RELEASE_APK" --title "$RELEASE_TITLE" --notes "$RELEASE_NOTES" --latest
+          fi
+          rm -f "$RELEASE_APK"
+          echo "### GitHub Release atualizado" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Link fixo: \`https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up temporary keystores
         if: always()

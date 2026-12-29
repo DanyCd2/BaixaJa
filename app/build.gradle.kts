@@ -17,7 +17,7 @@ android {
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.baixaja.vktprm"
+    applicationId = "com.baixaja.app"
     minSdk = 26
     targetSdk = 34
     versionCode = 4
